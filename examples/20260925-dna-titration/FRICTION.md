@@ -30,9 +30,13 @@ The reagent volumes for this build now live at `build/composition.csv`, copied i
 
 This build's three DNA construct sequence files now live at `parts/`, copied in from the published bundle's `dna/` folder. Decided 2026-10-17: a part reference can be a local path or a URL, the same local-or-URL choice `measurements/*.ref` already makes. Local copies were used here because the files were already on hand and no shared parts repository is known yet.
 
-## The checker was not run
+## Resolved: the checker ran, for real, against this platemap
 
-`nucleus-skills`' `check-platemap.py` was not available in this environment. This platemap was accepted on inspection, not verified by the checker the project intends every platemap to pass through.
+`nucleus-eng/nucleus-skills` turned out to be a plugin marketplace, not something to clone and import. Its `build-platemap` skill still ships ordinary, standard-library Python scripts that run on their own. `scripts/check-platemap.py` and `scripts/platemap_common.py` were pulled and run against `build/platemap.csv`: zero blocking findings, 84 warnings, zero info. Every warning is one of two kinds. `[Fluorescein] (uM)` is blank on the 75 rows that are not calibration standards, which is correct. Every well's recorded volume columns also sum to less than `Rxn Volume (uL)`. That is real, not a false alarm. This platemap never recorded a per-well water or DNA volume, only `EsaR Vol (uL)`.
+
+The checker also caught something the build process missed. `build/provenance.yaml` was first written with field names this project invented (`mode`, `fields`, `source_files`), not the skill's own schema. That schema names `platemap_kind`, `source`/`recipe` pins, and a four-state `columns` map. The four states are `source`/`derived`/`imputed`/`assumed`, one richer than the three states this project used before. Run with `--provenance`, the tool reported every column as having no provenance entry at all, since it read a shape it did not recognize. `build/provenance.yaml` now follows the skill's actual schema and checks clean against it. Its `source` and `recipe` pins use `git hash-object`, not `sha256`. That is a second real format mismatch, since this project's `measurements/*.ref` uses `sha256`. The parts list that schema does not cover now lives under its own `container_extensions` key in the same file. The tool silently ignores that key rather than rejecting it.
+
+One structural mismatch surfaced along the way. The skill's `source`/`recipe` pins resolve relative to wherever the checker is invoked from. This project's own `measurements/*.ref` resolves relative to the `.ref` file's own folder. Both are reasonable, and they disagree, worth settling in Phase 1 rather than copying whichever one happened to get written first.
 
 ## The real plugin is locally bundled, not remotely hosted
 
