@@ -1,0 +1,37 @@
+experiment_id: d3c01d1d-c35a-41e0-8211-2c67ac449754
+mode: record
+source_files:
+  platemap:
+    path: build/platemap.csv
+    copied_from: devnote-cn-20260924-20261001/bundle/experiments/20260925-dna-titration/20260924-dna-titration-esar-fixed.csv
+  build_composition:
+    path: build/composition.csv
+    copied_from: devnote-cn-20260924-20261001/bundle/experiments/build-composition-20260925.csv
+    note: copied into the container. Decided 2026-10-17 that container content should be self-contained wherever practical; only raw measurement data stays a reference.
+parts:
+  - name: EsaO-mNG
+    path: parts/t7pro-esao-ls1-mneongreen.gbk
+    role: single-operator reporter construct, added directly to wells in this build
+  - name: "[EsaO]2-mNG"
+    path: parts/t7pro-esao2-ls1-mneongreen.gbk
+    role: dual-operator reporter construct, added directly to wells in this build
+  - name: EsaR(D91G)
+    path: parts/t7pro-ls1-esard91g.gbk
+    role: repressor construct used to pre-express the EsaR protein added to every sample well; not itself added to this plate
+part_reference_format:
+  note: a part can be a local path (as above) or a url, e.g. a link to a canonical sequence file in a shared parts repository, the same local-or-url choice measurements/*.ref already makes. Local copies were used here because these files were already on hand and no shared parts repository is known yet.
+fields:
+  Well: source
+  Date: source
+  Experiment: source
+  Name: source
+  Type: source
+  Rxn Volume (uL): source
+  EsaR Vol (uL): source
+  DNA Template (nM): source
+  "[AHSL] (uM)": source
+  "[Fluorescein] (uM)": source
+known_issues:
+  - field: Date
+    issue: every row reads 2026-09-24, one day before this build's own folder and file names (2026-09-25). The DevNote's own unpublished review notes flag the same mismatch for this platemap and leave it unresolved.
+    resolution: not resolved here. Treated as a known data-quality issue, not corrected, since the actual run date cannot be confirmed from the files on hand.

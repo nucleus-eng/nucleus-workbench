@@ -1,0 +1,8 @@
+kind: measurement
+instrument: synergy2
+read_type: kinetic-gfp-timecourse
+file:
+  path: ../../../test-data/devnote-cn-20260924-20261001/bundle/experiments/20260925-dna-titration/20260925-153022-synergy2-pure-timecourse-gfp-DNA_titration.txt
+  sha256: afd4bd83f4c45467b85faf79c5669a1441c94aaed8d81eea6fda0a0dfff29fd6
+platemap: ../build/platemap.csv
+note: local file path used because this data has no URL yet. A url field should replace or sit alongside path once this data is hosted somewhere addressable.

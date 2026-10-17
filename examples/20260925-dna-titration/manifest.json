@@ -1,0 +1,48 @@
+{
+  "manifest_version": "v0-draft",
+  "id": "d3c01d1d-c35a-41e0-8211-2c67ac449754",
+  "version": 1,
+  "title": "EsaO-mNG / [EsaO]2-mNG DNA template titration +/- AHSL (EsaR fixed at highest prior dose)",
+  "build_date": "2026-09-25",
+  "mode": "record",
+  "source": {
+    "kind": "hand-built-example",
+    "origin": "quorum sensing EsaO/EsaR DevNote, 2026-09-25 DNA titration build",
+    "note": "assembled by hand for Phase 0, not produced by the Design screen"
+  },
+  "files": {
+    "narrative": "experiment.md",
+    "platemap": "build/platemap.csv",
+    "composition": "build/composition.csv",
+    "provenance": "build/provenance.yaml",
+    "parts": [
+      "parts/t7pro-esao-ls1-mneongreen.gbk",
+      "parts/t7pro-esao2-ls1-mneongreen.gbk",
+      "parts/t7pro-ls1-esard91g.gbk"
+    ],
+    "measurements": [
+      "measurements/plate-reader-01.ref"
+    ],
+    "figures": [
+      "figures/fig-01.py",
+      "figures/fig-01.svg",
+      "figures/fig-01.json"
+    ]
+  },
+  "status": {
+    "platemap_recorded": true,
+    "measurements_linked": true,
+    "figures_generated": true,
+    "annotation_written": false
+  },
+  "open_items": [
+    "platemap Date column reads 2026-09-24, one day before this build's own date; not corrected, see build/provenance.yaml",
+    "cdk.instruments.platereader reported a suspected duplicate plate and could not match some procedural metadata reads while loading the raw file; figures/fig-01.json records the exact warnings, not investigated further here"
+  ],
+  "resolved_items": [
+    "the {platemap} directive now renders locally: plugins/platemap/platemap.mjs and platemap-widget.mjs were pulled from nucleus-eng/devstudio-board, with a second copy of platemap-widget.mjs placed beside experiment.md",
+    "build composition is now copied into build/composition.csv rather than left as an external reference, per the self-contained container decision",
+    "the three DNA construct sequence files this build depends on are copied into parts/, with a part reference able to be a local path or a url for a future shared parts repository",
+    "figures/fig-01 now exists: nucleus-cdk is a public pip package (pip install nucleus-cdk==0.6.2) despite its source repo being private, adapted from the published DevNote's platereader.ipynb"
+  ]
+}

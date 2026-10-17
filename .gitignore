@@ -3,4 +3,8 @@ Nucleus Bench — Context, Decisions & Open Questions.md
 wireframes/
 ROADMAP.md
 
+# Contains real author emails and unpublished editorial review notes
+test-data/
+
 .DS_Store
+.venv-cdk/
