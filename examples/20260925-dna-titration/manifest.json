@@ -37,14 +37,17 @@
   },
   "open_items": [
     "platemap Date column reads 2026-09-24, one day before this build's own date; not corrected, see build/provenance.yaml",
-    "nucleus-cdk's loader warnings (suspected duplicate plate, unmatched procedural metadata) are out of scope here by design; recorded in figures/fig-01.json and not investigated further",
-    "build/provenance.yaml's source/recipe pins resolve relative to the invocation directory (nucleus-skills' own convention), while measurements/*.ref resolves relative to itself; the two conventions disagree and Phase 1 should pick one"
+    "nucleus-cdk's loader warnings (suspected duplicate plate, unmatched procedural metadata) are out of scope here by design; recorded in figures/fig-01.json and not investigated further"
   ],
   "resolved_items": [
     "the {platemap} directive now renders locally: plugins/platemap/platemap.mjs and platemap-widget.mjs were pulled from nucleus-eng/devstudio-board, with a second copy of platemap-widget.mjs placed beside experiment.md",
     "build composition is now copied into build/composition.csv rather than left as an external reference, per the self-contained container decision",
     "the three DNA construct sequence files this build depends on are copied into parts/, with a part reference able to be a local path or a url for a future shared parts repository",
     "figures/fig-01 now exists: nucleus-cdk is a public pip package (pip install nucleus-cdk==0.6.2) despite its source repo being private, adapted from the published DevNote's platereader.ipynb",
-    "build/provenance.yaml now follows nucleus-skills' build-platemap schema exactly (platemap_kind, source/recipe git-hash pins, four-state columns), verified by running its real check-platemap.py: 0 blocking, 84 warn (all pre-existing volume/Fluorescein findings, none about provenance), 0 info"
+    "build/provenance.yaml now follows nucleus-skills' build-platemap schema exactly (platemap_kind, source/recipe git-hash pins, four-state columns), verified by running its real check-platemap.py: 0 blocking, 84 warn (all pre-existing volume/Fluorescein findings, none about provenance), 0 info",
+    "mode stays the container-level source of truth (plan/record); provenance.yaml's platemap_kind is written from it, not decided separately, see MANIFEST_V0.md",
+    "the ref-vs-pin path-resolution mismatch is resolved by convention, not by changing either format: .ref stays file-relative, and the app sets the subprocess cwd to the container root when it shells out to check-platemap.py",
+    "hashing stays sha256 for anything this project's own format controls (measurements/*.ref); build-platemap's pins keep git hash-object because check-platemap.py itself requires it, not something this project can swap out there",
+    "measurements/*.ref now carries an instrument_class (platereader or microscope) alongside the specific instrument model, feeding check-platemap.py --instrument directly, since that is what actually changes edge-well severity"
   ]
 }
