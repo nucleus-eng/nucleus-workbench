@@ -1,0 +1,693 @@
+// Chunk 2 host page, extended in chunk 3: the backend (app/server.py) now
+// owns reading and writing the container, and creating a new one. This file
+// only drives the widget and the side panels from whatever the backend last
+// returned. See PHASE2-SCOPE.md.
+
+import widget from "../../plugins/platemap/platemap-widget.mjs";
+
+const DEFAULT_CONTAINER = "examples/20260925-dna-titration";
+const CONTAINER = new URLSearchParams(location.search).get("container") ?? DEFAULT_CONTAINER;
+
+function gotoContainer(container) {
+  location.search = `?container=${encodeURIComponent(container)}`;
+}
+
+// A plain stand-in for anywidget's JS-side model. Real anywidget fires
+// `change:<name>` per attribute once a batch of `set()` calls is pushed
+// with `save_changes()`; this mirrors that contract closely enough that
+// platemap-widget.mjs needs no knowledge of which host it is running in.
+function makeModel(initial) {
+  const state = { ...initial };
+  const pending = new Set();
+  const listeners = new Map();
+  return {
+    get(key) { return state[key]; },
+    set(key, value) { state[key] = value; pending.add(key); },
+    save_changes() {
+      const changed = Array.from(pending);
+      pending.clear();
+      for (const key of changed) {
+        for (const cb of listeners.get(`change:${key}`) ?? []) cb();
+      }
+    },
+    on(event, cb) {
+      if (!listeners.has(event)) listeners.set(event, new Set());
+      listeners.get(event).add(cb);
+    },
+    off(event, cb) {
+      listeners.get(event)?.delete(cb);
+    },
+  };
+}
+
+const WELL_RE = /^([A-Pa-p])0?(\d{1,2})$/;
+function wellKeyFromId(well) {
+  const m = WELL_RE.exec((well ?? "").trim());
+  if (!m) return null;
+  return `${m[1].toUpperCase()}${parseInt(m[2], 10)}`;
+}
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${path}`);
+  return res.json();
+}
+
+async function main() {
+  document.getElementById("container-label").textContent = CONTAINER;
+
+  // A minimal stand-in for the wireframe's own Experiments catalog screen,
+  // out of scope for this MVP. Without this, the only way to open a
+  // container other than the default is to hand-edit the URL's query
+  // string, so this is a precondition for using the app, not the catalog
+  // screen itself: no search, no status, just enough to open one.
+  const experimentPicker = document.getElementById("experiment-picker");
+  try {
+    const experiments = await api("/api/experiments");
+    for (const exp of experiments) {
+      const option = document.createElement("option");
+      option.value = exp.container;
+      option.textContent = `${exp.title ?? exp.container} (v${exp.version ?? "?"})`;
+      if (exp.container === CONTAINER) option.selected = true;
+      experimentPicker.appendChild(option);
+    }
+  } catch (err) {
+    console.error("Could not load the experiment list:", err);
+  }
+  experimentPicker.addEventListener("change", () => {
+    if (experimentPicker.value) gotoContainer(experimentPicker.value);
+  });
+
+  const newExperimentBtn = document.getElementById("new-experiment-btn");
+  newExperimentBtn.addEventListener("click", async () => {
+    const title = prompt("Experiment title:");
+    if (!title) return;
+    newExperimentBtn.disabled = true;
+    try {
+      const created = await api("/api/experiments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      gotoContainer(created.container);
+    } catch (err) {
+      alert(`Could not create experiment: ${err.message}`);
+      newExperimentBtn.disabled = false;
+    }
+  });
+
+  // Phase 3, chunk 1: the local MyST preview. A one-shot build, not a live
+  // dev server, shown full-screen over Design rather than as a cramped
+  // fourth pane. "Rebuild" exists because nothing here watches the
+  // container for changes yet; the scientist asks for a fresh build.
+  const previewBtn = document.getElementById("preview-btn");
+  const previewOverlay = document.getElementById("preview-overlay");
+  const previewFrame = document.getElementById("preview-frame");
+  const previewStatus = document.getElementById("preview-status");
+  const previewBackBtn = document.getElementById("preview-back-btn");
+  const previewRebuildBtn = document.getElementById("preview-rebuild-btn");
+
+  async function runPreviewBuild() {
+    previewStatus.textContent = "Building…";
+    previewRebuildBtn.disabled = true;
+    try {
+      const result = await api("/api/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER }),
+      });
+      previewFrame.src = result.url;
+      previewStatus.textContent = result.ok ? "Built." : "Built with warnings — see the app log.";
+    } catch (err) {
+      previewStatus.textContent = `Build failed: ${err.message}`;
+    } finally {
+      previewRebuildBtn.disabled = false;
+    }
+  }
+
+  previewBtn.addEventListener("click", () => {
+    previewOverlay.classList.add("open");
+    runPreviewBuild();
+  });
+  previewBackBtn.addEventListener("click", () => previewOverlay.classList.remove("open"));
+  previewRebuildBtn.addEventListener("click", runPreviewBuild);
+
+  // Phase 4, chunks 1-3: the completeness and container-contents panel from
+  // the wireframe's "Pack & share" screen, plus "Pack" and "Push". Push goes
+  // straight to GitHub's REST API with a personal token, no local git.
+  const packBtn = document.getElementById("pack-btn");
+  const packOverlay = document.getElementById("pack-overlay");
+  const packBackBtn = document.getElementById("pack-back-btn");
+  const packRunBtn = document.getElementById("pack-run-btn");
+  const pushRunBtn = document.getElementById("push-run-btn");
+  const packStatus = document.getElementById("pack-status");
+  const completenessList = document.getElementById("completeness-list");
+  const notesList = document.getElementById("notes-list");
+  const contentsList = document.getElementById("contents-list");
+  let currentVersion = null;
+
+  function renderCompleteness(data) {
+    completenessList.innerHTML = "";
+    for (const item of data.items) {
+      const row = document.createElement("div");
+      row.className = "completeness-item";
+      const tag = document.createElement("span");
+      tag.className = `completeness-tag ${item.state}`;
+      tag.textContent = item.state === "done" ? "DONE" : "TODO";
+      row.appendChild(tag);
+      const label = document.createElement("span");
+      label.textContent = item.label;
+      row.appendChild(label);
+      completenessList.appendChild(row);
+    }
+
+    notesList.innerHTML = "";
+    for (const note of data.notes) {
+      const row = document.createElement("div");
+      row.className = "pack-note";
+      row.textContent = `NOTE — ${note}`;
+      notesList.appendChild(row);
+    }
+  }
+
+  function renderContents(contents) {
+    contentsList.innerHTML = "";
+    for (const [key, value] of Object.entries(contents)) {
+      const group = document.createElement("div");
+      group.className = "contents-group";
+      const label = document.createElement("p");
+      label.className = "contents-group-label";
+      label.textContent = key;
+      group.appendChild(label);
+      const paths = Array.isArray(value) ? value : [value];
+      for (const path of paths) {
+        const row = document.createElement("div");
+        row.className = "contents-path";
+        row.textContent = path;
+        group.appendChild(row);
+      }
+      contentsList.appendChild(group);
+    }
+  }
+
+  async function loadCompleteness() {
+    packStatus.textContent = "Loading…";
+    try {
+      const data = await api(`/api/completeness?container=${encodeURIComponent(CONTAINER)}`);
+      renderCompleteness(data);
+      renderContents(data.contents);
+      currentVersion = data.version;
+      packRunBtn.disabled = data.id === null;
+      packRunBtn.textContent = data.id === null ? "Pack" : `Pack v${data.version}`;
+      const lastPacked = data.version - 1;
+      pushRunBtn.disabled = data.id === null || lastPacked < 1;
+      pushRunBtn.textContent = lastPacked >= 1 ? `Push v${lastPacked}` : "Push";
+      packStatus.textContent = data.id ? `${data.title} — v${data.version}` : "No manifest.json found.";
+    } catch (err) {
+      packStatus.textContent = `Could not load: ${err.message}`;
+    }
+  }
+
+  packBtn.addEventListener("click", () => {
+    packOverlay.classList.add("open");
+    loadCompleteness();
+  });
+  packBackBtn.addEventListener("click", () => packOverlay.classList.remove("open"));
+  packRunBtn.addEventListener("click", async () => {
+    packRunBtn.disabled = true;
+    packStatus.textContent = `Packing v${currentVersion}…`;
+    try {
+      const result = await api("/api/pack", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER }),
+      });
+      await loadCompleteness();
+      packStatus.textContent = `Packed as v${result.version}, at ${result.pack_dir}. Now v${result.next_version}.`;
+    } catch (err) {
+      packStatus.textContent = `Pack failed: ${err.message}`;
+      packRunBtn.disabled = false;
+    }
+  });
+  pushRunBtn.addEventListener("click", async () => {
+    pushRunBtn.disabled = true;
+    packStatus.textContent = "Pushing…";
+    try {
+      const result = await api("/api/push", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER }),
+      });
+      packStatus.textContent =
+        `Pushed v${result.version} to ${result.repo}/${result.path} (${result.files.length} files).`;
+    } catch (err) {
+      packStatus.textContent = `Push failed: ${err.message}`;
+    } finally {
+      pushRunBtn.disabled = currentVersion === null || currentVersion - 1 < 1;
+    }
+  });
+
+  // Phase 3, chunk 2: the annotation editor and the block-insertion panel.
+  // `experiment.md` is one raw Markdown file the scientist edits directly.
+  // "Insert" only appends a block's Markdown to the textarea; it never
+  // touches disk. Only "Save" does that, same separation the Design screen
+  // already uses between a local edit and a committed write.
+  const writeBtn = document.getElementById("write-btn");
+  const writeOverlay = document.getElementById("write-overlay");
+  const writeBackBtn = document.getElementById("write-back-btn");
+  const writeSaveBtn = document.getElementById("write-save-btn");
+  const writeStatus = document.getElementById("write-status");
+  const experimentMdInput = document.getElementById("experiment-md");
+  const writeBlocksPanel = document.getElementById("write-blocks");
+
+  function renderWriteBlocks(blocks) {
+    const list = writeBlocksPanel.querySelectorAll(".block-row");
+    list.forEach((el) => el.remove());
+    for (const block of blocks) {
+      const included = experimentMdInput.value.includes(block.snippet);
+      const row = document.createElement("div");
+      row.className = "block-row";
+      const label = document.createElement("span");
+      label.textContent = block.label;
+      row.appendChild(label);
+      const btn = document.createElement("button");
+      btn.className = `btn btn-sm block-row-btn${included ? " included" : ""}`;
+      btn.textContent = included ? "Included" : "Insert";
+      btn.addEventListener("click", () => {
+        if (experimentMdInput.value.includes(block.snippet)) return;
+        const sep = experimentMdInput.value.endsWith("\n\n") ? "" : "\n\n";
+        experimentMdInput.value += `${sep}${block.snippet}\n`;
+        renderWriteBlocks(blocks);
+      });
+      row.appendChild(btn);
+      writeBlocksPanel.appendChild(row);
+    }
+  }
+
+  async function loadWriteState() {
+    writeStatus.textContent = "Loading…";
+    try {
+      const state = await api(`/api/write?container=${encodeURIComponent(CONTAINER)}`);
+      experimentMdInput.value = state.experiment_md;
+      renderWriteBlocks(state.blocks);
+      writeStatus.textContent = "";
+    } catch (err) {
+      writeStatus.textContent = `Could not load: ${err.message}`;
+    }
+  }
+
+  writeBtn.addEventListener("click", () => {
+    writeOverlay.classList.add("open");
+    loadWriteState();
+    connectWriteChat();
+  });
+  writeBackBtn.addEventListener("click", () => writeOverlay.classList.remove("open"));
+  writeSaveBtn.addEventListener("click", async () => {
+    writeSaveBtn.disabled = true;
+    writeStatus.textContent = "Saving…";
+    try {
+      await api("/api/write", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER, content: experimentMdInput.value }),
+      });
+      writeStatus.textContent = "Saved.";
+    } catch (err) {
+      writeStatus.textContent = `Save failed: ${err.message}`;
+    } finally {
+      writeSaveBtn.disabled = false;
+    }
+  });
+
+  // Phase 3, chunk 3: Write's own chat session, separate from Design's.
+  // Connected lazily, the first time Write opens, rather than eagerly on
+  // page load like Design's chat, since this session can run real CDK
+  // scripts and there is no reason to start one before it is needed.
+  const writeChatLog = document.getElementById("write-chat-log");
+  const writeChatForm = document.getElementById("write-chat-form");
+  const writeChatInput = document.getElementById("write-chat-input");
+  const writeChatSend = document.getElementById("write-chat-send");
+  const generateFigureBtn = document.getElementById("generate-figure-btn");
+  let writeWs = null;
+  let writeAssistantTurnDiv = null;
+
+  function appendWriteChatMsg(role, text) {
+    const div = document.createElement("div");
+    div.className = `chat-msg ${role}`;
+    div.textContent = text;
+    writeChatLog.appendChild(div);
+    writeChatLog.scrollTop = writeChatLog.scrollHeight;
+    return div;
+  }
+
+  function connectWriteChat() {
+    if (writeWs) return;
+    writeWs = new WebSocket(
+      `${wsProtocol}//${location.host}/ws/write-chat?container=${encodeURIComponent(CONTAINER)}`
+    );
+    writeWs.addEventListener("open", () => {
+      generateFigureBtn.disabled = false;
+    });
+    writeWs.addEventListener("message", (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "text") {
+        if (!writeAssistantTurnDiv) writeAssistantTurnDiv = appendWriteChatMsg("assistant", "");
+        writeAssistantTurnDiv.textContent +=
+          (writeAssistantTurnDiv.textContent ? "\n" : "") + msg.text;
+      } else if (msg.type === "tool_use") {
+        appendWriteChatMsg("tool_use", `using ${msg.name}`);
+      } else if (msg.type === "done") {
+        writeAssistantTurnDiv = null;
+        writeChatSend.disabled = false;
+        generateFigureBtn.disabled = false;
+        // A figure may now exist that did not before. Reload the block
+        // panel without touching the scientist's own unsaved text.
+        api(`/api/write?container=${encodeURIComponent(CONTAINER)}`).then((state) => {
+          renderWriteBlocks(state.blocks);
+        });
+      } else if (msg.type === "error") {
+        appendWriteChatMsg("error", msg.message);
+        writeChatSend.disabled = false;
+        generateFigureBtn.disabled = false;
+      }
+    });
+    writeWs.addEventListener("error", () =>
+      appendWriteChatMsg("error", "Write chat connection failed.")
+    );
+  }
+
+  writeChatForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = writeChatInput.value.trim();
+    if (!text || !writeWs || writeWs.readyState !== WebSocket.OPEN) return;
+    appendWriteChatMsg("user", text);
+    writeChatInput.value = "";
+    writeChatSend.disabled = true;
+    generateFigureBtn.disabled = true;
+    writeWs.send(text);
+  });
+
+  // The explicit counterpart to typing a figure request by hand: same chat
+  // path, same run_cdk_analysis tool, just a one-click default instruction
+  // for the common case. Chat stays the way to direct or customize it.
+  generateFigureBtn.addEventListener("click", () => {
+    if (!writeWs || writeWs.readyState !== WebSocket.OPEN) return;
+    writeChatInput.value =
+      "Generate a figure from this experiment's platemap and measurement data.";
+    writeChatForm.requestSubmit();
+  });
+
+  const initial = await api(`/api/platemap?container=${encodeURIComponent(CONTAINER)}`);
+
+  let header = initial.header;
+  let rows = initial.rows;
+
+  document.getElementById("experiment-title").textContent =
+    initial.experiment || "(untitled — empty plate)";
+
+  const model = makeModel({
+    experiment: initial.experiment,
+    height: "740px",
+    plateSize: 384,
+    wells: initial.wells,
+    selection: [],
+    findings: [],
+  });
+
+  widget.render({ model, el: document.getElementById("plate-root") });
+
+  const selectionPanel = document.getElementById("selection-panel");
+  const checkerPanel = document.getElementById("checker-panel");
+
+  function rowByWell(wellId) {
+    return rows.find((r) => (r.Well ?? "").toUpperCase() === wellId);
+  }
+
+  function selectedRows() {
+    const keys = new Set(model.get("selection") ?? []);
+    return rows.filter((r) => keys.has(wellKeyFromId(r.Well)));
+  }
+
+  function renderSelectionPanel() {
+    const selected = selectedRows();
+    selectionPanel.replaceChildren();
+    if (!selected.length) {
+      const empty = document.createElement("div");
+      empty.id = "empty-selection";
+      empty.textContent = "No wells selected.";
+      selectionPanel.appendChild(empty);
+      return;
+    }
+
+    const summary = document.createElement("div");
+    summary.className = "selection-summary";
+    summary.textContent = `Selected: ${selected.map((r) => r.Well).join(", ")} (${selected.length} well${selected.length === 1 ? "" : "s"})`;
+    selectionPanel.appendChild(summary);
+
+    const editable = header.filter((c) => c !== "Well");
+    const inputs = new Map();
+    for (const column of editable) {
+      const values = new Set(selected.map((r) => r[column] ?? ""));
+      const wrap = document.createElement("div");
+      wrap.className = "field-row";
+      const label = document.createElement("label");
+      label.textContent = column;
+      const input = document.createElement("input");
+      input.value = values.size === 1 ? [...values][0] : "";
+      input.placeholder = values.size > 1 ? "(mixed)" : "";
+      wrap.appendChild(label);
+      wrap.appendChild(input);
+      selectionPanel.appendChild(wrap);
+      inputs.set(column, input);
+    }
+
+    const apply = document.createElement("button");
+    apply.id = "apply-btn";
+    apply.textContent = "Apply to selection";
+    apply.addEventListener("click", async () => {
+      apply.disabled = true;
+      apply.textContent = "Checking…";
+      const edits = {};
+      for (const [column, input] of inputs) {
+        if (input.value !== "" || input.placeholder === "") edits[column] = input.value;
+      }
+      try {
+        const result = await api("/api/write-and-check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ container: CONTAINER, wells: selected.map((r) => r.Well), edits }),
+        });
+        header = result.header;
+        rows = result.rows;
+        model.set("wells", result.wells);
+        model.set("findings", result.findings);
+        model.save_changes();
+        renderCheckerPanel(result.findings, result.summary);
+        renderSelectionPanel();
+      } catch (err) {
+        checkerPanel.textContent = `Write-and-check failed: ${err.message}`;
+      } finally {
+        apply.disabled = false;
+        apply.textContent = "Apply to selection";
+      }
+    });
+    selectionPanel.appendChild(apply);
+  }
+
+  function renderCheckerPanel(findings, summary) {
+    checkerPanel.replaceChildren();
+    const heading = document.createElement("div");
+    heading.className = "checker-heading";
+    heading.textContent = summary
+      ? `${summary.blocking} blocking, ${summary.warn} warn, ${summary.info} info`
+      : "No check run yet.";
+    checkerPanel.appendChild(heading);
+    for (const f of findings ?? []) {
+      const row = document.createElement("div");
+      row.className = `finding finding-${f.level}`;
+      const level = document.createElement("span");
+      level.className = "finding-level";
+      level.textContent = f.level.toUpperCase();
+      row.appendChild(level);
+      const msg = document.createElement("span");
+      msg.textContent = f.wells.length ? `${f.message}` : f.message;
+      row.appendChild(msg);
+      checkerPanel.appendChild(row);
+    }
+  }
+
+  model.on("change:selection", renderSelectionPanel);
+  renderSelectionPanel();
+  renderCheckerPanel([], null);
+
+  // Reverses part of the 2026-10-17 decision that dropped file upload, after
+  // discussion: a scientist can bring in a platemap built elsewhere through
+  // a file picker, not only by placing it on disk directly. This is a
+  // transport step for an already-authored file; it generates nothing.
+  const uploadPlatemapBtn = document.getElementById("upload-platemap-btn");
+  const uploadPlatemapInput = document.getElementById("upload-platemap-input");
+  uploadPlatemapBtn.addEventListener("click", () => uploadPlatemapInput.click());
+  uploadPlatemapInput.addEventListener("change", async () => {
+    const file = uploadPlatemapInput.files[0];
+    uploadPlatemapInput.value = "";
+    if (!file) return;
+    uploadPlatemapBtn.disabled = true;
+    uploadPlatemapBtn.textContent = "Checking…";
+    try {
+      const csvContent = await file.text();
+      const result = await api("/api/platemap/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER, csv_content: csvContent }),
+      });
+      header = result.header;
+      rows = result.rows;
+      model.set("wells", result.wells);
+      model.set("findings", result.findings);
+      model.save_changes();
+      renderCheckerPanel(result.findings, result.summary);
+      renderSelectionPanel();
+    } catch (err) {
+      checkerPanel.textContent = `Upload failed: ${err.message}`;
+    } finally {
+      uploadPlatemapBtn.disabled = false;
+      uploadPlatemapBtn.textContent = "Upload platemap";
+    }
+  });
+
+  // Pulled forward from the 'Build & measure' phase, after discussion: a
+  // container built through the app had no way to reference a measurement
+  // at all, so Write's CDK tool had nothing real to analyze. A source can be
+  // a URL or a real local path; either way the file itself is never copied
+  // into the container, only its checksum is recorded, matching how
+  // measurements/*.ref already works in the real Phase 0 example.
+  const measurementBtn = document.getElementById("attach-measurement-btn");
+  const measurementOverlay = document.getElementById("measurement-overlay");
+  const measurementSourceValue = document.getElementById("measurement-source-value");
+  const measurementBrowseBtn = document.getElementById("measurement-browse-btn");
+  const measurementInstrument = document.getElementById("measurement-instrument");
+  const measurementInstrumentClass = document.getElementById("measurement-instrument-class");
+  const measurementReadType = document.getElementById("measurement-read-type");
+  const measurementAttachBtn = document.getElementById("measurement-attach-btn");
+  const measurementCancelBtn = document.getElementById("measurement-cancel-btn");
+  const measurementStatus = document.getElementById("measurement-status");
+
+  function currentSourceKind() {
+    return document.querySelector('input[name="measurement-source-kind"]:checked').value;
+  }
+
+  measurementBtn.addEventListener("click", () => {
+    measurementOverlay.classList.add("open");
+    measurementStatus.textContent = "";
+  });
+  measurementCancelBtn.addEventListener("click", () => measurementOverlay.classList.remove("open"));
+
+  measurementBrowseBtn.addEventListener("click", async () => {
+    // Only real inside the pywebview desktop app: a plain browser file input
+    // never reveals a selected file's actual path, only its bytes, and a
+    // measurement reference needs the real path, not a copy of the file.
+    if (!window.pywebview?.api?.pick_measurement_file) {
+      measurementStatus.textContent =
+        "Browse only works in the desktop app. Paste a local path above instead.";
+      return;
+    }
+    const path = await window.pywebview.api.pick_measurement_file();
+    if (path) {
+      measurementSourceValue.value = path;
+      document.querySelector('input[name="measurement-source-kind"][value="path"]').checked = true;
+    }
+  });
+
+  measurementAttachBtn.addEventListener("click", async () => {
+    const sourceValue = measurementSourceValue.value.trim();
+    const instrument = measurementInstrument.value.trim();
+    if (!sourceValue || !instrument) {
+      measurementStatus.textContent = "A source and an instrument are both required.";
+      return;
+    }
+    measurementAttachBtn.disabled = true;
+    measurementStatus.textContent = "Attaching…";
+    try {
+      const result = await api("/api/measurements/attach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          container: CONTAINER,
+          source_kind: currentSourceKind(),
+          source_value: sourceValue,
+          instrument,
+          instrument_class: measurementInstrumentClass.value,
+          read_type: measurementReadType.value.trim(),
+        }),
+      });
+      measurementStatus.textContent = `Attached as ${result.ref}.`;
+    } catch (err) {
+      measurementStatus.textContent = `Attach failed: ${err.message}`;
+    } finally {
+      measurementAttachBtn.disabled = false;
+    }
+  });
+
+  // Chunk 4: the narrowed chat. It never gets a synthetic message for a
+  // widget edit (decision 4's sync-point design); it only sees what the
+  // scientist actually types. A "state" message back means the assistant's
+  // own apply_platemap_edit tool changed something, and refreshes the same
+  // way the Apply button's response already does.
+  const chatLog = document.getElementById("chat-log");
+  const chatForm = document.getElementById("chat-form");
+  const chatInput = document.getElementById("chat-input");
+  const chatSend = document.getElementById("chat-send");
+
+  function appendChatMsg(role, text) {
+    const div = document.createElement("div");
+    div.className = `chat-msg ${role}`;
+    div.textContent = text;
+    chatLog.appendChild(div);
+    chatLog.scrollTop = chatLog.scrollHeight;
+    return div;
+  }
+
+  const wsProtocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(
+    `${wsProtocol}//${location.host}/ws/chat?container=${encodeURIComponent(CONTAINER)}`
+  );
+  let assistantTurnDiv = null;
+
+  ws.addEventListener("message", (event) => {
+    const msg = JSON.parse(event.data);
+    if (msg.type === "text") {
+      if (!assistantTurnDiv) assistantTurnDiv = appendChatMsg("assistant", "");
+      assistantTurnDiv.textContent += (assistantTurnDiv.textContent ? "\n" : "") + msg.text;
+    } else if (msg.type === "tool_use") {
+      appendChatMsg("tool_use", `using ${msg.name}`);
+    } else if (msg.type === "state") {
+      header = msg.header;
+      rows = msg.rows;
+      model.set("wells", msg.wells);
+      model.set("findings", msg.findings ?? []);
+      model.save_changes();
+      renderCheckerPanel(msg.findings ?? [], msg.summary ?? null);
+      renderSelectionPanel();
+      assistantTurnDiv = null;
+      chatSend.disabled = false;
+    } else if (msg.type === "error") {
+      appendChatMsg("error", msg.message);
+      chatSend.disabled = false;
+    }
+  });
+  ws.addEventListener("error", () => appendChatMsg("error", "Chat connection failed."));
+
+  chatForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = chatInput.value.trim();
+    if (!text || ws.readyState !== WebSocket.OPEN) return;
+    appendChatMsg("user", text);
+    chatInput.value = "";
+    chatSend.disabled = true;
+    ws.send(text);
+  });
+}
+
+main().catch((err) => {
+  document.body.innerHTML = `<pre style="padding:16px;color:#b91c1c">${err.stack ?? err}</pre>`;
+});

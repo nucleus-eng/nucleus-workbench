@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nucleus Bench — Design (prototype)</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --surface: #fcfcfb;
+    --surface-alt: #f4f4f2;
+    --surface-hover: #ececea;
+    --border: #e4e4e0;
+    --border-strong: #c7c7c2;
+    --ink: #171715;
+    --ink-secondary: #45453f;
+    --ink-muted: #7a7a74;
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --accent-ink: #ffffff;
+    --danger: #dc2626;
+    --warn: #d97706;
+    --success: #16a34a;
+    --radius-sm: 5px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --shadow-sm: 0 1px 2px rgba(20, 20, 15, 0.06);
+    --shadow-md: 0 6px 20px rgba(20, 20, 15, 0.14);
+    --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --surface: #1a1a19;
+      --surface-alt: #222221;
+      --surface-hover: #2a2a28;
+      --border: #333331;
+      --border-strong: #4c4c48;
+      --ink: #f1f1ee;
+      --ink-secondary: #c7c7c0;
+      --ink-muted: #8f8f88;
+      --accent: #3b82f6;
+      --accent-hover: #5b95f7;
+      --accent-ink: #0a0a09;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: grid; grid-template-columns: 300px 1fr 340px; height: 100vh; overflow: hidden;
+    background: var(--surface); color: var(--ink);
+  }
+
+  /* Shared button system — one visual language across every screen. */
+  .btn {
+    padding: 7px 13px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface); color: var(--ink); font: inherit; font-size: 12.5px;
+    font-weight: 500; cursor: pointer; line-height: 1.3;
+  }
+  .btn:not(:disabled):hover { background: var(--surface-hover); }
+  .btn:disabled { opacity: 0.45; cursor: default; }
+  .btn-sm { padding: 4px 9px; font-size: 11px; border-radius: 5px; }
+  .btn-primary {
+    background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
+    font-weight: 600;
+  }
+  .btn-primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-quiet {
+    background: transparent; border-color: transparent; color: var(--ink-secondary);
+  }
+  .btn-quiet:not(:disabled):hover { background: var(--surface-hover); color: var(--ink); }
+  .btn-dark { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+
+  h1 { font-size: 16px; font-weight: 650; margin: 0 0 4px; letter-spacing: -0.01em; }
+  h2 { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--ink-muted); margin: 0 0 8px; }
+  .note { font-size: 12px; line-height: 1.5; color: var(--ink-muted); margin: 0 0 8px; }
+  .note code { font-family: var(--font-mono); font-size: 11px; }
+
+  /* ---------- Design screen: chat pane ---------- */
+  #chat-pane {
+    border-right: 1px solid var(--border); padding: 16px; display: flex; flex-direction: column;
+    gap: 8px; min-height: 0; background: var(--surface-alt);
+  }
+  #chat-log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  .chat-msg { font-size: 13px; line-height: 1.45; }
+  .chat-msg.user { font-weight: 600; }
+  .chat-msg.assistant { white-space: pre-wrap; }
+  .chat-msg.tool_use { font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono); }
+  .chat-msg.error { color: var(--danger); font-size: 12px; }
+  .chat-form { display: flex; gap: 6px; }
+  .chat-input {
+    flex: 1; font: inherit; font-size: 13px; padding: 7px 9px; border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm); background: var(--surface); color: inherit;
+  }
+  .chat-send { font-size: 13px; padding: 7px 14px; }
+
+  /* ---------- Design screen: plate pane + toolbar ---------- */
+  #plate-pane { padding: 16px 20px; overflow: auto; }
+  #plate-root { width: 100%; max-width: 900px; height: 760px; }
+
+  #toolbar {
+    display: flex; align-items: center; gap: 14px; margin: -4px -4px 16px; padding: 10px 12px;
+    border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  }
+  .toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .toolbar-group-label {
+    font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--ink-muted); margin-right: 2px;
+  }
+  .toolbar-divider { width: 1px; align-self: stretch; background: var(--border); }
+  #toolbar-nav {
+    display: flex; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+  #toolbar-nav .btn {
+    border: none; border-radius: 0; background: var(--surface); font-weight: 600;
+  }
+  #toolbar-nav .btn:not(:first-child) { border-left: 1px solid var(--border-strong); }
+  #toolbar-nav .btn:hover { background: var(--surface-hover); }
+  #toolbar .container-label {
+    font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono); margin-left: auto;
+  }
+  #experiment-picker {
+    padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface); color: inherit; font-size: 12px; max-width: 220px;
+  }
+
+  /* ---------- Design screen: side pane ---------- */
+  #side-pane {
+    border-left: 1px solid var(--border); padding: 16px; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 20px; background: var(--surface-alt);
+  }
+  .side-section { display: flex; flex-direction: column; gap: 10px; }
+  .selection-summary { font-size: 13px; font-weight: 600; }
+  .field-row { display: flex; flex-direction: column; gap: 2px; }
+  .field-row label { font-size: 11px; color: var(--ink-muted); }
+  .field-row input, .field-row select {
+    font: inherit; font-size: 13px; padding: 5px 7px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface); color: inherit;
+  }
+  #apply-btn { margin-top: 8px; width: 100%; padding: 8px 12px; font-size: 13px; }
+  #empty-selection { font-size: 13px; color: var(--ink-muted); }
+
+  /* ---------- Full-screen overlays (Preview, Write, Pack & share) ---------- */
+  #preview-overlay, #write-overlay, #pack-overlay {
+    position: fixed; inset: 0; background: var(--surface); z-index: 10;
+    display: none; flex-direction: column;
+  }
+  #preview-overlay.open, #write-overlay.open, #pack-overlay.open { display: flex; }
+  #preview-toolbar, #write-toolbar, #pack-toolbar {
+    display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+    border-bottom: 1px solid var(--border); background: var(--surface-alt);
+  }
+  .overlay-title { font-size: 13.5px; font-weight: 650; margin-right: 4px; }
+  #preview-status, #write-status, #pack-status { font-size: 12px; color: var(--ink-muted); }
+  #preview-frame { flex: 1; border: none; width: 100%; }
+
+  /* ---------- Write screen ---------- */
+  #write-body { flex: 1; display: grid; grid-template-columns: 280px 1fr 300px; min-height: 0; }
+  #write-chat-pane {
+    border-right: 1px solid var(--border); padding: 16px; display: flex; flex-direction: column;
+    gap: 8px; min-height: 0; background: var(--surface-alt);
+  }
+  #write-chat-log {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0;
+  }
+  #generate-figure-btn { width: 100%; padding: 9px 12px; font-size: 13px; margin-bottom: 4px; }
+  #experiment-md {
+    border: none; resize: none; padding: 20px; font: 13px/1.6 var(--font-mono);
+    background: var(--surface); color: inherit;
+  }
+  #write-blocks {
+    border-left: 1px solid var(--border); padding: 16px; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 10px; background: var(--surface-alt);
+  }
+  .block-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12px;
+  }
+  .block-row-btn.included { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+
+  /* ---------- Design screen: checker panel ---------- */
+  #checker-panel {
+    font-size: 12px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .checker-heading { font-weight: 600; color: var(--ink-secondary); }
+  .finding { display: flex; gap: 6px; align-items: baseline; }
+  .finding-level { font-weight: 700; font-size: 10px; width: 56px; flex: none; }
+  .finding-blocking .finding-level { color: var(--danger); }
+  .finding-warn .finding-level { color: var(--warn); }
+  .finding-info .finding-level { color: var(--ink-muted); }
+
+  /* ---------- Pack & share screen ---------- */
+  #pack-body { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 28px; min-height: 0;
+    padding: 24px 28px; overflow-y: auto; max-width: 920px; }
+  .pack-section-title { font-size: 11.5px; font-weight: 650; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--ink-muted); margin: 0 0 12px; }
+  .completeness-item {
+    display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 5px 0;
+  }
+  .completeness-tag {
+    font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 10px; flex: none;
+  }
+  .completeness-tag.done { background: var(--success); color: white; }
+  .completeness-tag.todo { background: var(--border); color: var(--ink-secondary); }
+  .contents-group { font-size: 12px; margin: 0 0 12px; }
+  .contents-group-label { color: var(--ink-muted); margin: 0 0 3px; }
+  .contents-path { font-family: var(--font-mono); padding: 1px 0; }
+  .pack-note { font-size: 12px; color: var(--ink-secondary); padding: 3px 0; }
+
+  /* ---------- Attach-measurement modal ---------- */
+  #measurement-overlay {
+    position: fixed; inset: 0; background: rgba(10, 10, 9, 0.45); z-index: 20;
+    display: none; align-items: center; justify-content: center;
+  }
+  #measurement-overlay.open { display: flex; }
+  #measurement-panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    padding: 22px; width: 380px; box-shadow: var(--shadow-md);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  #measurement-panel h2 {
+    font-size: 14px; font-weight: 650; text-transform: none; letter-spacing: normal;
+    color: var(--ink); margin: 0;
+  }
+  .source-kind-row { display: flex; gap: 14px; font-size: 12px; align-items: center; }
+  .source-kind-row label { display: flex; gap: 5px; align-items: center; font-weight: normal; }
+  #measurement-path-row { display: flex; gap: 6px; }
+  #measurement-path-row input { flex: 1; }
+  #measurement-attach-btn { margin-top: 4px; width: 100%; padding: 8px 12px; font-size: 13px; }
+  #measurement-status { font-size: 12px; color: var(--ink-secondary); min-height: 1.4em; }
+</style>
+</head>
+<body>
+  <div id="chat-pane">
+    <h1 style="font-size:13px;margin:0 0 4px;">Design assistant</h1>
+    <p class="note" style="margin:0 0 4px;">Review only: explains
+      <code>check-platemap.py</code> findings and checks the platemap against
+      <code>composition.csv</code> and the DNA parts in <code>provenance.yaml</code>. It does
+      not author a layout from scratch.</p>
+    <div id="chat-log"></div>
+    <form id="chat-form" class="chat-form">
+      <input id="chat-input" class="chat-input" type="text" placeholder="Ask about a finding…"
+             autocomplete="off" />
+      <button id="chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
+    </form>
+  </div>
+  <div id="plate-pane">
+    <div id="toolbar">
+      <div class="toolbar-group">
+        <span class="toolbar-group-label">Experiment</span>
+        <select id="experiment-picker">
+          <option value="">Open experiment…</option>
+        </select>
+        <button id="new-experiment-btn" class="btn btn-primary">New experiment</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div class="toolbar-group">
+        <button id="upload-platemap-btn" class="btn">Upload platemap</button>
+        <input id="upload-platemap-input" type="file" accept=".csv" style="display:none" />
+        <button id="attach-measurement-btn" class="btn">Attach measurement</button>
+      </div>
+      <div class="toolbar-divider"></div>
+      <div id="toolbar-nav">
+        <button id="write-btn" class="btn">Write ›</button>
+        <button id="preview-btn" class="btn">Preview ›</button>
+        <button id="pack-btn" class="btn">Pack &amp; push ›</button>
+      </div>
+      <span class="container-label" id="container-label"></span>
+    </div>
+    <h1 id="experiment-title">Loading…</h1>
+    <p class="note">Click a well to select it, shift-click to extend the selection. "Apply to
+      selection" writes real changes to <code>build/platemap.csv</code> and
+      <code>build/provenance.yaml</code>, then runs the real <code>check-platemap.py</code>.
+      "New experiment" mints a UUID and writes a fresh container under
+      <code>experiments/</code> — it opens as a blank plate, since placing a well on an empty
+      plate is not this app's job, per the 2026-10-17 re-scope.</p>
+    <div id="plate-root"></div>
+  </div>
+  <div id="side-pane">
+    <div class="side-section">
+      <h2>Selected wells</h2>
+      <div id="selection-panel">
+        <div id="empty-selection">No wells selected.</div>
+      </div>
+    </div>
+    <div class="side-section">
+      <h2>Checker</h2>
+      <div id="checker-panel"></div>
+    </div>
+  </div>
+  <div id="preview-overlay">
+    <div id="preview-toolbar">
+      <button id="preview-back-btn" class="btn btn-quiet">← Back to Design</button>
+      <span class="overlay-title">Preview</span>
+      <button id="preview-rebuild-btn" class="btn">Rebuild</button>
+      <span id="preview-status"></span>
+    </div>
+    <iframe id="preview-frame"></iframe>
+  </div>
+  <div id="write-overlay">
+    <div id="write-toolbar">
+      <button id="write-back-btn" class="btn btn-quiet">← Back to Design</button>
+      <span class="overlay-title">Write</span>
+      <button id="write-save-btn" class="btn btn-dark">Save</button>
+      <span id="write-status"></span>
+    </div>
+    <div id="write-body">
+      <div id="write-chat-pane">
+        <p class="note" style="margin:0 0 8px;">Draft the narrative from this experiment's own
+          data by asking in chat below.</p>
+        <button id="generate-figure-btn" class="btn btn-primary" disabled>Generate figure</button>
+        <p class="note" style="margin:0 0 4px;">Writes and runs a real CDK script against this
+          experiment's platemap and measurement data, saved as a rerunnable file. Ask in chat
+          instead to direct what it shows, or request a variant.</p>
+        <div id="write-chat-log"></div>
+        <form id="write-chat-form" class="chat-form">
+          <input id="write-chat-input" class="chat-input" type="text"
+                 placeholder="Ask for a draft or a figure…" autocomplete="off" />
+          <button id="write-chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
+        </form>
+      </div>
+      <textarea id="experiment-md" spellcheck="false"></textarea>
+      <div id="write-blocks">
+        <p class="note" style="margin:0 0 4px;">Blocks from this experiment. "Insert" adds that
+          block's Markdown at the end of the text, as a starting point to edit. Nothing writes to
+          disk until you click Save.</p>
+      </div>
+    </div>
+  </div>
+  <div id="pack-overlay">
+    <div id="pack-toolbar">
+      <button id="pack-back-btn" class="btn btn-quiet">← Back to Design</button>
+      <span class="overlay-title">Pack &amp; share</span>
+      <button id="pack-run-btn" class="btn btn-primary" disabled>Pack</button>
+      <button id="push-run-btn" class="btn btn-dark" disabled>Push</button>
+      <span id="pack-status"></span>
+    </div>
+    <div id="pack-body">
+      <div>
+        <p class="pack-section-title">Completeness</p>
+        <div id="completeness-list"></div>
+        <div id="notes-list"></div>
+      </div>
+      <div>
+        <p class="pack-section-title">Container contents</p>
+        <div id="contents-list"></div>
+      </div>
+    </div>
+  </div>
+  <div id="measurement-overlay">
+    <div id="measurement-panel">
+      <h2>Attach measurement</h2>
+      <p class="note" style="margin:0;">Pulled forward from Build &amp; measure: reference one raw
+        measurement file, by URL or by a real local path. Never copied into the container.</p>
+      <div class="source-kind-row">
+        <label><input type="radio" name="measurement-source-kind" value="url" checked /> URL</label>
+        <label><input type="radio" name="measurement-source-kind" value="path" /> Local file</label>
+      </div>
+      <div class="field-row">
+        <label>URL or path</label>
+        <div id="measurement-path-row">
+          <input id="measurement-source-value" type="text" placeholder="https://… or a local path" />
+          <button id="measurement-browse-btn" class="btn btn-sm" type="button">Browse…</button>
+        </div>
+      </div>
+      <div class="field-row">
+        <label>Instrument</label>
+        <input id="measurement-instrument" type="text" placeholder="e.g. synergy2" />
+      </div>
+      <div class="field-row">
+        <label>Instrument class</label>
+        <select id="measurement-instrument-class">
+          <option value="platereader">Plate reader</option>
+          <option value="microscope">Microscope</option>
+        </select>
+      </div>
+      <div class="field-row">
+        <label>Read type (optional)</label>
+        <input id="measurement-read-type" type="text" placeholder="e.g. kinetic-gfp-timecourse" />
+      </div>
+      <button id="measurement-attach-btn" class="btn btn-primary">Attach</button>
+      <div id="measurement-status"></div>
+      <button id="measurement-cancel-btn" class="btn btn-quiet" type="button">Cancel</button>
+    </div>
+  </div>
+  <script type="module" src="./host.js"></script>
+</body>
+</html>
