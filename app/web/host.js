@@ -102,15 +102,30 @@ async function main() {
     }
   });
 
+  // Added 2026-10-19: one persistent global toolbar instead of each screen
+  // carrying its own "back to Design" link, so switching between Design,
+  // Analyze, Write, and Pack & share (or picking a different experiment)
+  // never requires detouring through Design first. The Experiments catalog
+  // is reached through "Browse all" rather than this segmented group, same
+  // as it is not one of the per-experiment screens.
+  const NAV_SCREENS = ["design", "analyze", "write", "pack"];
+  function showScreen(name) {
+    for (const screen of [...NAV_SCREENS, "experiments"]) {
+      document.getElementById(`${screen}-screen`).classList.toggle("active", screen === name);
+    }
+    for (const screen of NAV_SCREENS) {
+      document.getElementById(`nav-${screen}-btn`).classList.toggle("active", screen === name);
+    }
+  }
+
+  document.getElementById("nav-design-btn").addEventListener("click", () => showScreen("design"));
+
   // Added 2026-10-19: the Experiments catalog screen from the original
   // six-screen wireframe, a confirmed scope addition past this MVP's
   // original three-screen boundary (see list_experiments in server.py). The
   // findability readout (sharing tiers) stays cut per PHASE4-SCOPE.md's
   // 2026-10-18 decision, so this table reports nothing about sharing.
   const browseExperimentsBtn = document.getElementById("browse-experiments-btn");
-  const experimentsOverlay = document.getElementById("experiments-overlay");
-  const experimentsBackBtn = document.getElementById("experiments-back-btn");
-  const experimentsNewBtn = document.getElementById("experiments-new-btn");
   const experimentsStatus = document.getElementById("experiments-status");
   const experimentsSearch = document.getElementById("experiments-search");
   const experimentsFilterGroup = document.getElementById("experiments-filter-group");
@@ -183,10 +198,9 @@ async function main() {
   }
 
   browseExperimentsBtn.addEventListener("click", () => {
-    experimentsOverlay.classList.add("open");
+    showScreen("experiments");
     loadExperimentsCatalog();
   });
-  experimentsBackBtn.addEventListener("click", () => experimentsOverlay.classList.remove("open"));
   experimentsSearch.addEventListener("input", renderExperimentsTable);
   experimentsFilterGroup.addEventListener("click", (event) => {
     const btn = event.target.closest(".filter-pill");
@@ -196,9 +210,6 @@ async function main() {
     experimentsFilter = btn.dataset.filter;
     renderExperimentsTable();
   });
-  // Reuses the toolbar's own "New experiment" flow (prompt, POST, navigate)
-  // rather than duplicating it.
-  experimentsNewBtn.addEventListener("click", () => newExperimentBtn.click());
 
   // Phase 3, chunk 1's local MyST preview, folded into Write itself
   // (2026-10-19) as a third, side-by-side pane rather than its own screen:
@@ -233,9 +244,6 @@ async function main() {
   // Phase 4, chunks 1-3: the completeness and container-contents panel from
   // the wireframe's "Pack & share" screen, plus "Pack" and "Push". Push goes
   // straight to GitHub's REST API with a personal token, no local git.
-  const packBtn = document.getElementById("pack-btn");
-  const packOverlay = document.getElementById("pack-overlay");
-  const packBackBtn = document.getElementById("pack-back-btn");
   const packRunBtn = document.getElementById("pack-run-btn");
   const pushRunBtn = document.getElementById("push-run-btn");
   const packStatus = document.getElementById("pack-status");
@@ -306,11 +314,10 @@ async function main() {
     }
   }
 
-  packBtn.addEventListener("click", () => {
-    packOverlay.classList.add("open");
+  document.getElementById("nav-pack-btn").addEventListener("click", () => {
+    showScreen("pack");
     loadCompleteness();
   });
-  packBackBtn.addEventListener("click", () => packOverlay.classList.remove("open"));
   packRunBtn.addEventListener("click", async () => {
     packRunBtn.disabled = true;
     packStatus.textContent = `Packing v${currentVersion}…`;
@@ -350,9 +357,6 @@ async function main() {
   // "Insert" only appends a block's Markdown to the textarea; it never
   // touches disk. Only "Save" does that, same separation the Design screen
   // already uses between a local edit and a committed write.
-  const writeBtn = document.getElementById("write-btn");
-  const writeOverlay = document.getElementById("write-overlay");
-  const writeBackBtn = document.getElementById("write-back-btn");
   const writeSaveBtn = document.getElementById("write-save-btn");
   const writeStatus = document.getElementById("write-status");
   const experimentMdInput = document.getElementById("experiment-md");
@@ -394,13 +398,12 @@ async function main() {
     }
   }
 
-  writeBtn.addEventListener("click", () => {
-    writeOverlay.classList.add("open");
+  document.getElementById("nav-write-btn").addEventListener("click", () => {
+    showScreen("write");
     loadWriteState();
     connectWriteChat();
     runWritePreviewBuild();
   });
-  writeBackBtn.addEventListener("click", () => writeOverlay.classList.remove("open"));
   writeSaveBtn.addEventListener("click", async () => {
     writeSaveBtn.disabled = true;
     writeStatus.textContent = "Saving…";
@@ -503,9 +506,6 @@ async function main() {
   // until "Keep figure" promotes it through the same path Write's own
   // "Generate figure" already uses, so a kept figure shows up in both
   // screens' block panels identically.
-  const analyzeBtn = document.getElementById("analyze-btn");
-  const analyzeOverlay = document.getElementById("analyze-overlay");
-  const analyzeBackBtn = document.getElementById("analyze-back-btn");
   const analyzeStatus = document.getElementById("analyze-status");
   const analyzeChatLog = document.getElementById("analyze-chat-log");
   const analyzeChatForm = document.getElementById("analyze-chat-form");
@@ -675,12 +675,11 @@ async function main() {
     );
   }
 
-  analyzeBtn.addEventListener("click", () => {
-    analyzeOverlay.classList.add("open");
+  document.getElementById("nav-analyze-btn").addEventListener("click", () => {
+    showScreen("analyze");
     loadAnalyzeState();
     connectAnalyzeChat();
   });
-  analyzeBackBtn.addEventListener("click", () => analyzeOverlay.classList.remove("open"));
 
   analyzeChatForm.addEventListener("submit", (event) => {
     event.preventDefault();

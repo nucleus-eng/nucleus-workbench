@@ -46,7 +46,7 @@
   * { box-sizing: border-box; }
   body {
     margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-    display: grid; grid-template-columns: 300px 1fr 340px; height: 100vh; overflow: hidden;
+    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
     background: var(--surface); color: var(--ink);
   }
 
@@ -98,9 +98,11 @@
   #plate-pane { padding: 16px 20px; overflow: auto; }
   #plate-root { width: 100%; max-width: 900px; height: 760px; }
 
-  #toolbar {
-    display: flex; align-items: center; gap: 14px; margin: -4px -4px 16px; padding: 10px 12px;
-    border-bottom: 1px solid var(--border); flex-wrap: wrap;
+  /* Persistent across every screen, so switching screens or experiments
+     never requires going back to Design first. */
+  #global-toolbar {
+    display: flex; align-items: center; gap: 14px; padding: 10px 12px; flex: none;
+    border-bottom: 1px solid var(--border); background: var(--surface-alt); flex-wrap: wrap;
   }
   .toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
   .toolbar-group-label {
@@ -108,21 +110,36 @@
     color: var(--ink-muted); margin-right: 2px;
   }
   .toolbar-divider { width: 1px; align-self: stretch; background: var(--border); }
-  #toolbar-nav {
+  #screen-nav {
     display: flex; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
     overflow: hidden;
   }
-  #toolbar-nav .btn {
+  #screen-nav .btn {
     border: none; border-radius: 0; background: var(--surface); font-weight: 600;
   }
-  #toolbar-nav .btn:not(:first-child) { border-left: 1px solid var(--border-strong); }
-  #toolbar-nav .btn:hover { background: var(--surface-hover); }
-  #toolbar .container-label {
+  #screen-nav .btn:not(:first-child) { border-left: 1px solid var(--border-strong); }
+  #screen-nav .btn:not(.active):hover { background: var(--surface-hover); }
+  #screen-nav .btn.active { background: var(--ink); color: var(--surface); cursor: default; }
+  #global-toolbar .container-label {
     font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono); margin-left: auto;
   }
   #experiment-picker {
     padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
     background: var(--surface); color: inherit; font-size: 12px; max-width: 220px;
+  }
+
+  /* Exactly one screen visible at a time, below the global toolbar. Design
+     needs its own 3-column grid; every other screen is a column of its own
+     secondary toolbar plus its body, so the shared flex rule covers them. */
+  #screens { flex: 1; min-height: 0; position: relative; }
+  .screen { display: none; position: absolute; inset: 0; flex-direction: column; min-height: 0; }
+  .screen.active { display: flex; }
+  #design-screen.active { display: grid; grid-template-columns: 300px 1fr 340px; }
+
+  /* Design's own secondary toolbar: setup actions that only make sense here. */
+  #design-toolbar {
+    display: flex; align-items: center; gap: 14px; margin: -4px -4px 16px; padding: 10px 12px;
+    border-bottom: 1px solid var(--border); flex-wrap: wrap;
   }
 
   /* ---------- Design screen: side pane ---------- */
@@ -142,19 +159,11 @@
   #apply-btn { margin-top: 8px; width: 100%; padding: 8px 12px; font-size: 13px; }
   #empty-selection { font-size: 13px; color: var(--ink-muted); }
 
-  /* ---------- Full-screen overlays (Analyze, Write, Pack & share, Experiments) ---------- */
-  #analyze-overlay, #write-overlay, #pack-overlay, #experiments-overlay {
-    position: fixed; inset: 0; background: var(--surface); z-index: 10;
-    display: none; flex-direction: column;
-  }
-  #analyze-overlay.open, #write-overlay.open, #pack-overlay.open, #experiments-overlay.open {
-    display: flex;
-  }
+  /* ---------- Each non-Design screen's own secondary toolbar (trailing actions + status) ---------- */
   #analyze-toolbar, #write-toolbar, #pack-toolbar, #experiments-toolbar {
-    display: flex; align-items: center; gap: 10px; padding: 10px 16px;
+    display: flex; align-items: center; gap: 10px; padding: 10px 16px; flex: none;
     border-bottom: 1px solid var(--border); background: var(--surface-alt);
   }
-  .overlay-title { font-size: 13.5px; font-weight: 650; margin-right: 4px; }
   #analyze-status, #write-status, #pack-status, #experiments-status {
     font-size: 12px; color: var(--ink-muted);
   }
@@ -346,202 +355,199 @@
 </style>
 </head>
 <body>
-  <div id="chat-pane">
-    <h1 style="font-size:13px;margin:0 0 4px;">Design assistant</h1>
-    <p class="note" style="margin:0 0 4px;">Review only: explains
-      <code>check-platemap.py</code> findings and checks the platemap against
-      <code>composition.csv</code> and the DNA parts in <code>provenance.yaml</code>. It does
-      not author a layout from scratch.</p>
-    <div id="chat-log"></div>
-    <form id="chat-form" class="chat-form">
-      <input id="chat-input" class="chat-input" type="text" placeholder="Ask about a finding…"
-             autocomplete="off" />
-      <button id="chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
-    </form>
+  <div id="global-toolbar">
+    <div class="toolbar-group">
+      <span class="toolbar-group-label">Experiment</span>
+      <select id="experiment-picker">
+        <option value="">Open experiment…</option>
+      </select>
+      <button id="browse-experiments-btn" class="btn">Browse all</button>
+      <button id="new-experiment-btn" class="btn btn-primary">New experiment</button>
+    </div>
+    <div class="toolbar-divider"></div>
+    <div id="screen-nav">
+      <button id="nav-design-btn" class="btn active" data-screen="design">Design</button>
+      <button id="nav-analyze-btn" class="btn" data-screen="analyze">Analyze</button>
+      <button id="nav-write-btn" class="btn" data-screen="write">Write</button>
+      <button id="nav-pack-btn" class="btn" data-screen="pack">Pack &amp; push</button>
+    </div>
+    <span class="container-label" id="container-label"></span>
   </div>
-  <div id="plate-pane">
-    <div id="toolbar">
-      <div class="toolbar-group">
-        <span class="toolbar-group-label">Experiment</span>
-        <select id="experiment-picker">
-          <option value="">Open experiment…</option>
-        </select>
-        <button id="browse-experiments-btn" class="btn">Browse all</button>
-        <button id="new-experiment-btn" class="btn btn-primary">New experiment</button>
-      </div>
-      <div class="toolbar-divider"></div>
-      <div class="toolbar-group">
-        <button id="upload-platemap-btn" class="btn">Upload platemap</button>
-        <input id="upload-platemap-input" type="file" accept=".csv" style="display:none" />
-        <button id="attach-measurement-btn" class="btn">Attach measurement</button>
-      </div>
-      <div class="toolbar-divider"></div>
-      <div id="toolbar-nav">
-        <button id="analyze-btn" class="btn">Analyze ›</button>
-        <button id="write-btn" class="btn">Write ›</button>
-        <button id="pack-btn" class="btn">Pack &amp; push ›</button>
-      </div>
-      <span class="container-label" id="container-label"></span>
-    </div>
-    <h1 id="experiment-title">Loading…</h1>
-    <p class="note">Click a well to select it, shift-click to extend the selection. "Apply to
-      selection" writes real changes to <code>build/platemap.csv</code> and
-      <code>build/provenance.yaml</code>, then runs the real <code>check-platemap.py</code>.
-      "New experiment" mints a UUID and writes a fresh container under
-      <code>experiments/</code> — it opens as a blank plate, since placing a well on an empty
-      plate is not this app's job, per the 2026-10-17 re-scope.</p>
-    <div id="plate-root"></div>
-  </div>
-  <div id="side-pane">
-    <div class="side-section">
-      <h2>Selected wells</h2>
-      <div id="selection-panel">
-        <div id="empty-selection">No wells selected.</div>
-      </div>
-    </div>
-    <div class="side-section">
-      <h2>Checker</h2>
-      <div id="checker-panel"></div>
-    </div>
-  </div>
-  <div id="analyze-overlay">
-    <div id="analyze-toolbar">
-      <button id="analyze-back-btn" class="btn btn-quiet">← Back to Design</button>
-      <span class="overlay-title">Analyze</span>
-      <span id="analyze-status"></span>
-    </div>
-    <div id="analyze-body">
-      <div id="analyze-chat-pane">
-        <p class="note" style="margin:0 0 8px;">Ask for a plot from this experiment's platemap
-          and measurement data. Every request replaces the draft below &mdash; nothing is saved
-          until you click Keep figure.</p>
-        <div id="analyze-chat-log"></div>
-        <form id="analyze-chat-form" class="chat-form">
-          <input id="analyze-chat-input" class="chat-input" type="text"
-                 placeholder="Ask for a plot or a change…" autocomplete="off" />
-          <button id="analyze-chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
+  <div id="screens">
+    <div id="design-screen" class="screen active">
+      <div id="chat-pane">
+        <h1 style="font-size:13px;margin:0 0 4px;">Design assistant</h1>
+        <p class="note" style="margin:0 0 4px;">Review only: explains
+          <code>check-platemap.py</code> findings and checks the platemap against
+          <code>composition.csv</code> and the DNA parts in <code>provenance.yaml</code>. It does
+          not author a layout from scratch.</p>
+        <div id="chat-log"></div>
+        <form id="chat-form" class="chat-form">
+          <input id="chat-input" class="chat-input" type="text" placeholder="Ask about a finding…"
+                 autocomplete="off" />
+          <button id="chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
         </form>
       </div>
-      <div id="analyze-main">
-        <div>
-          <div class="analyze-draft-header">
-            <div>
-              <span class="analyze-draft-title">Draft figure</span>
-              <span class="analyze-draft-subtitle" id="analyze-draft-subtitle">Not saved yet</span>
-            </div>
-            <div class="analyze-draft-actions">
-              <button id="analyze-show-code-btn" class="btn" disabled>Show code</button>
-              <button id="analyze-keep-btn" class="btn btn-dark" disabled>Keep figure</button>
-            </div>
-          </div>
-          <div id="analyze-draft-preview">
-            <p id="analyze-draft-empty">Ask the assistant for a plot to see a draft here.</p>
+      <div id="plate-pane">
+        <div id="design-toolbar">
+          <div class="toolbar-group">
+            <button id="upload-platemap-btn" class="btn">Upload platemap</button>
+            <input id="upload-platemap-input" type="file" accept=".csv" style="display:none" />
+            <button id="attach-measurement-btn" class="btn">Attach measurement</button>
           </div>
         </div>
+        <h1 id="experiment-title">Loading…</h1>
+        <p class="note">Click a well to select it, shift-click to extend the selection. "Apply to
+          selection" writes real changes to <code>build/platemap.csv</code> and
+          <code>build/provenance.yaml</code>, then runs the real <code>check-platemap.py</code>.
+          "New experiment" mints a UUID and writes a fresh container under
+          <code>experiments/</code> — it opens as a blank plate, since placing a well on an empty
+          plate is not this app's job, per the 2026-10-17 re-scope.</p>
+        <div id="plate-root"></div>
+      </div>
+      <div id="side-pane">
+        <div class="side-section">
+          <h2>Selected wells</h2>
+          <div id="selection-panel">
+            <div id="empty-selection">No wells selected.</div>
+          </div>
+        </div>
+        <div class="side-section">
+          <h2>Checker</h2>
+          <div id="checker-panel"></div>
+        </div>
+      </div>
+    </div>
+    <div id="analyze-screen" class="screen">
+      <div id="analyze-toolbar">
+        <span id="analyze-status"></span>
+      </div>
+      <div id="analyze-body">
+        <div id="analyze-chat-pane">
+          <p class="note" style="margin:0 0 8px;">Ask for a plot from this experiment's platemap
+            and measurement data. Every request replaces the draft below &mdash; nothing is saved
+            until you click Keep figure.</p>
+          <div id="analyze-chat-log"></div>
+          <form id="analyze-chat-form" class="chat-form">
+            <input id="analyze-chat-input" class="chat-input" type="text"
+                   placeholder="Ask for a plot or a change…" autocomplete="off" />
+            <button id="analyze-chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
+          </form>
+        </div>
+        <div id="analyze-main">
+          <div>
+            <div class="analyze-draft-header">
+              <div>
+                <span class="analyze-draft-title">Draft figure</span>
+                <span class="analyze-draft-subtitle" id="analyze-draft-subtitle">Not saved yet</span>
+              </div>
+              <div class="analyze-draft-actions">
+                <button id="analyze-show-code-btn" class="btn" disabled>Show code</button>
+                <button id="analyze-keep-btn" class="btn btn-dark" disabled>Keep figure</button>
+              </div>
+            </div>
+            <div id="analyze-draft-preview">
+              <p id="analyze-draft-empty">Ask the assistant for a plot to see a draft here.</p>
+            </div>
+          </div>
+          <div>
+            <p class="analyze-kept-title">Kept figures</p>
+            <div id="analyze-kept-grid"></div>
+            <p class="note" id="analyze-kept-empty" style="margin-top:8px;">None kept yet.</p>
+          </div>
+        </div>
+        <div id="analyze-record">
+          <p id="analyze-record-empty">No draft yet. Ask the assistant for a plot.</p>
+        </div>
+      </div>
+    </div>
+    <div id="write-screen" class="screen">
+      <div id="write-toolbar">
+        <button id="write-save-btn" class="btn btn-dark">Save</button>
+        <span id="write-status"></span>
+      </div>
+      <div id="write-body">
+        <div id="write-chat-pane">
+          <p class="note" style="margin:0 0 8px;">Draft the narrative from this experiment's own
+            data by asking in chat below.</p>
+          <button id="generate-figure-btn" class="btn btn-primary" disabled>Generate figure</button>
+          <p class="note" style="margin:0 0 4px;">Writes and runs a real CDK script against this
+            experiment's platemap and measurement data, saved as a rerunnable file. Ask in chat
+            instead to direct what it shows, or request a variant.</p>
+          <div id="write-chat-log"></div>
+          <form id="write-chat-form" class="chat-form">
+            <input id="write-chat-input" class="chat-input" type="text"
+                   placeholder="Ask for a draft or a figure…" autocomplete="off" />
+            <button id="write-chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
+          </form>
+        </div>
+        <div id="write-editor-col">
+          <textarea id="experiment-md" spellcheck="false"></textarea>
+          <div id="write-blocks">
+            <p class="note" style="margin:0 0 4px;">Blocks from this experiment. "Insert" adds
+              that block's Markdown at the end of the text, as a starting point to edit. Nothing
+              writes to disk until you click Save.</p>
+          </div>
+        </div>
+        <div id="write-preview-col">
+          <div id="write-preview-toolbar">
+            <span class="write-preview-title">Rendered · local MyST build, same plugins the
+              DevNote uses</span>
+            <button id="write-preview-rebuild-btn" class="btn btn-sm">Rebuild</button>
+            <span id="write-preview-status"></span>
+          </div>
+          <iframe id="write-preview-frame"></iframe>
+        </div>
+      </div>
+    </div>
+    <div id="experiments-screen" class="screen">
+      <div id="experiments-toolbar">
+        <span id="experiments-status"></span>
+      </div>
+      <div id="experiments-body">
+        <div class="experiments-controls">
+          <input id="experiments-search" class="experiments-search" type="text"
+                 placeholder="Search by ID, title, or container…" autocomplete="off" />
+          <div class="filter-group" id="experiments-filter-group">
+            <button class="filter-pill active" data-filter="All" type="button">All</button>
+            <button class="filter-pill" data-filter="Planned" type="button">Planned</button>
+            <button class="filter-pill" data-filter="Built" type="button">Built</button>
+            <button class="filter-pill" data-filter="Measured" type="button">Measured</button>
+            <button class="filter-pill" data-filter="Packed" type="button">Packed</button>
+          </div>
+        </div>
+        <table id="experiments-table">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Experiment</th>
+              <th>Status</th>
+              <th>Wells</th>
+              <th>Measurements</th>
+              <th>Figures</th>
+            </tr>
+          </thead>
+          <tbody id="experiments-tbody"></tbody>
+        </table>
+        <p class="note" id="experiments-empty" style="display:none;">No experiments match.</p>
+      </div>
+    </div>
+    <div id="pack-screen" class="screen">
+      <div id="pack-toolbar">
+        <button id="pack-run-btn" class="btn btn-primary" disabled>Pack</button>
+        <button id="push-run-btn" class="btn btn-dark" disabled>Push</button>
+        <span id="pack-status"></span>
+      </div>
+      <div id="pack-body">
         <div>
-          <p class="analyze-kept-title">Kept figures</p>
-          <div id="analyze-kept-grid"></div>
-          <p class="note" id="analyze-kept-empty" style="margin-top:8px;">None kept yet.</p>
+          <p class="pack-section-title">Completeness</p>
+          <div id="completeness-list"></div>
+          <div id="notes-list"></div>
         </div>
-      </div>
-      <div id="analyze-record">
-        <p id="analyze-record-empty">No draft yet. Ask the assistant for a plot.</p>
-      </div>
-    </div>
-  </div>
-  <div id="write-overlay">
-    <div id="write-toolbar">
-      <button id="write-back-btn" class="btn btn-quiet">← Back to Design</button>
-      <span class="overlay-title">Write</span>
-      <button id="write-save-btn" class="btn btn-dark">Save</button>
-      <span id="write-status"></span>
-    </div>
-    <div id="write-body">
-      <div id="write-chat-pane">
-        <p class="note" style="margin:0 0 8px;">Draft the narrative from this experiment's own
-          data by asking in chat below.</p>
-        <button id="generate-figure-btn" class="btn btn-primary" disabled>Generate figure</button>
-        <p class="note" style="margin:0 0 4px;">Writes and runs a real CDK script against this
-          experiment's platemap and measurement data, saved as a rerunnable file. Ask in chat
-          instead to direct what it shows, or request a variant.</p>
-        <div id="write-chat-log"></div>
-        <form id="write-chat-form" class="chat-form">
-          <input id="write-chat-input" class="chat-input" type="text"
-                 placeholder="Ask for a draft or a figure…" autocomplete="off" />
-          <button id="write-chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
-        </form>
-      </div>
-      <div id="write-editor-col">
-        <textarea id="experiment-md" spellcheck="false"></textarea>
-        <div id="write-blocks">
-          <p class="note" style="margin:0 0 4px;">Blocks from this experiment. "Insert" adds
-            that block's Markdown at the end of the text, as a starting point to edit. Nothing
-            writes to disk until you click Save.</p>
+        <div>
+          <p class="pack-section-title">Container contents</p>
+          <div id="contents-list"></div>
         </div>
-      </div>
-      <div id="write-preview-col">
-        <div id="write-preview-toolbar">
-          <span class="write-preview-title">Rendered · local MyST build, same plugins the
-            DevNote uses</span>
-          <button id="write-preview-rebuild-btn" class="btn btn-sm">Rebuild</button>
-          <span id="write-preview-status"></span>
-        </div>
-        <iframe id="write-preview-frame"></iframe>
-      </div>
-    </div>
-  </div>
-  <div id="experiments-overlay">
-    <div id="experiments-toolbar">
-      <button id="experiments-back-btn" class="btn btn-quiet">← Back to Design</button>
-      <span class="overlay-title">Experiments</span>
-      <button id="experiments-new-btn" class="btn btn-primary">New experiment</button>
-      <span id="experiments-status"></span>
-    </div>
-    <div id="experiments-body">
-      <div class="experiments-controls">
-        <input id="experiments-search" class="experiments-search" type="text"
-               placeholder="Search by ID, title, or container…" autocomplete="off" />
-        <div class="filter-group" id="experiments-filter-group">
-          <button class="filter-pill active" data-filter="All" type="button">All</button>
-          <button class="filter-pill" data-filter="Planned" type="button">Planned</button>
-          <button class="filter-pill" data-filter="Built" type="button">Built</button>
-          <button class="filter-pill" data-filter="Measured" type="button">Measured</button>
-          <button class="filter-pill" data-filter="Packed" type="button">Packed</button>
-        </div>
-      </div>
-      <table id="experiments-table">
-        <thead>
-          <tr>
-            <th>ID</th>
-            <th>Experiment</th>
-            <th>Status</th>
-            <th>Wells</th>
-            <th>Measurements</th>
-            <th>Figures</th>
-          </tr>
-        </thead>
-        <tbody id="experiments-tbody"></tbody>
-      </table>
-      <p class="note" id="experiments-empty" style="display:none;">No experiments match.</p>
-    </div>
-  </div>
-  <div id="pack-overlay">
-    <div id="pack-toolbar">
-      <button id="pack-back-btn" class="btn btn-quiet">← Back to Design</button>
-      <span class="overlay-title">Pack &amp; share</span>
-      <button id="pack-run-btn" class="btn btn-primary" disabled>Pack</button>
-      <button id="push-run-btn" class="btn btn-dark" disabled>Push</button>
-      <span id="pack-status"></span>
-    </div>
-    <div id="pack-body">
-      <div>
-        <p class="pack-section-title">Completeness</p>
-        <div id="completeness-list"></div>
-        <div id="notes-list"></div>
-      </div>
-      <div>
-        <p class="pack-section-title">Container contents</p>
-        <div id="contents-list"></div>
       </div>
     </div>
   </div>
