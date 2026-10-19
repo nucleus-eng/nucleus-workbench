@@ -1,0 +1,1251 @@
+"""Chunks 2 and 3: the shared write-and-check function and container creation,
+served over HTTP.
+
+Chunk 2 is decisions 4 and 5 from PHASE2-SCOPE.md: one function writes
+`build/platemap.csv` and updates `build/provenance.yaml`, then runs the real
+`check-platemap.py` and parses its findings. The widget's direct-edit path
+(this server) and the eventual chat/SDK path (chunk 4) both call this same
+function, so the two cannot disagree on file format.
+
+Chunk 3 is PHASE2-SCOPE.md's "implicit scope: container creation" item:
+nothing earlier in the MVP creates a container, so this is where a new
+experiment's UUID and skeleton get written, before any chat turn exists to
+do it. New containers go under experiments/, left empty-plate until chunk 4
+(chat) or a manual edit gives them wells; examples/ stays reserved for the
+hand-built Phase 0 reference.
+
+Chunk 4 adds the narrowed chat, per the 2026-10-17 re-scope: platemap authoring
+stays outside the app, so chat reviews rather than generates. It explains
+`check-platemap.py` findings and checks the platemap against
+`build/composition.csv` and the DNA parts in `provenance.yaml`, grounded in
+the real `build-platemap` skill, vendored at `vendor/nucleus-platemap-plugin/`
+rather than re-derived. Chat keeps edit access, but only through the
+`apply_platemap_edit` tool below, which calls `write_and_check`, the same
+function the widget's direct-edit path calls. The assistant gets no Bash and
+no generic Write or Edit tool: it cannot touch `build/platemap.csv` any other
+way.
+
+Run with:
+    source .venv-app/bin/activate
+    uvicorn app.server:app --reload --port 8765
+(or launched for you by app/pywebview_main.py)
+
+Chat needs a real `ANTHROPIC_API_KEY` in the environment this process runs
+in. Decision 3 in PHASE2-SCOPE.md defers the shared internal-proxy credential
+to the real rollout; a first build uses a plain local key.
+"""
+from __future__ import annotations
+
+import base64
+import csv
+import datetime
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any
+
+import yaml
+from claude_agent_sdk import (
+    AssistantMessage,
+    ClaudeAgentOptions,
+    ClaudeSDKClient,
+    ResultMessage,
+    TextBlock,
+    ToolUseBlock,
+    create_sdk_mcp_server,
+    tool,
+)
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+# Not covered by setting_sources, per the Agent SDK's own docs: auto memory
+# reads ~/.claude/projects/<project>/memory/ regardless. Disabled the same
+# way for the same isolation reason, before any session connects.
+os.environ.setdefault("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CONTAINER = "examples/20260925-dna-titration"
+EXPERIMENTS_ROOT = REPO_ROOT / "experiments"
+CHECKER_SCRIPT = REPO_ROOT / "tools/nucleus-skills/build-platemap/check-platemap.py"
+PLUGIN_PATH = REPO_ROOT / "vendor" / "nucleus-platemap-plugin"
+REQUIRED_COLUMNS = ["Date", "Experiment", "Well", "Name", "Type"]
+SHARED_COLUMNS = [*REQUIRED_COLUMNS, "Rxn Volume (uL)"]
+
+# Phase 4, chunk 3: push over the GitHub REST API directly, no local git
+# install needed, the same reasoning MANIFEST_V0.md already used to decline
+# bundling git for provenance hashing. GITHUB_API_BASE is only ever
+# overridden in tests, to point at a local stand-in server instead of a real
+# GitHub, since this environment has no real repo or token to push to.
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
+GITHUB_REPO = os.environ.get("GITHUB_REPO")
+GITHUB_API_BASE = os.environ.get("GITHUB_API_BASE", "https://api.github.com")
+
+WELL_RE = re.compile(r"^([A-Pa-p])0?(\d{1,2})$")
+# Matches a well-shaped token in a checker message, e.g. "A1" or "P24", so a
+# finding can be attributed to every well it mentions. This is a pattern
+# match over free text, not a stable contract check-platemap.py promises to
+# keep, see PHASE2-SCOPE.md's "Surfacing checker findings" section.
+WELL_TOKEN_RE = re.compile(r"\b([A-P])(\d{1,2})\b")
+
+
+def _container_dir(container: str) -> Path:
+    # Resolve, then check containment, so a request cannot read or write
+    # outside the repo via a path like "../../etc".
+    candidate = (REPO_ROOT / container).resolve()
+    if REPO_ROOT not in candidate.parents and candidate != REPO_ROOT:
+        raise HTTPException(400, f"container path escapes the repo: {container}")
+    if not candidate.is_dir():
+        raise HTTPException(404, f"no such container: {container}")
+    return candidate
+
+
+def _read_manifest(container_dir: Path) -> dict[str, Any] | None:
+    path = container_dir / "manifest.json"
+    if not path.is_file():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _update_manifest(
+    container_dir: Path,
+    status: dict[str, bool] | None = None,
+    add_files: dict[str, list[str]] | None = None,
+) -> None:
+    """Flip a `status` boolean, or add a path to a `files` list, on the one
+    container that has a manifest.json. A container without one (none exist
+    yet, but the field is optional per MANIFEST_V0.md) is left alone, since
+    there is nothing to update. `examples/20260925-dna-titration` is hand-built
+    and never passes through this function, so its own status fields stay
+    exactly as recorded by hand.
+    """
+    path = container_dir / "manifest.json"
+    if not path.is_file():
+        return
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if status:
+        manifest.setdefault("status", {}).update(status)
+    for files_key, new_paths in (add_files or {}).items():
+        existing = manifest.setdefault("files", {}).setdefault(files_key, [])
+        for new_path in new_paths:
+            if new_path not in existing:
+                existing.append(new_path)
+    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+
+def _read_platemap(container_dir: Path) -> tuple[list[str], list[dict[str, str]]]:
+    path = container_dir / "build" / "platemap.csv"
+    if not path.is_file():
+        # A freshly created container (chunk 3) has no platemap yet -- an
+        # empty plate with the required headers, not a missing-file error.
+        # Placing a well there for the first time is the assistant's job
+        # once chunk 4 exists; this just needs to not crash before that.
+        return list(REQUIRED_COLUMNS), []
+    with path.open(newline="", encoding="utf-8") as fh:
+        reader = csv.DictReader(fh)
+        rows = list(reader)
+        header = reader.fieldnames or []
+    return header, rows
+
+
+def _write_platemap(container_dir: Path, header: list[str], rows: list[dict[str, str]]) -> None:
+    path = container_dir / "build" / "platemap.csv"
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _parse_well(well: str) -> tuple[str, int] | None:
+    m = WELL_RE.match((well or "").strip())
+    if not m:
+        return None
+    col = int(m.group(2))
+    if not (1 <= col <= 24):
+        return None
+    return m.group(1).upper(), col
+
+
+def _composition_columns(header: list[str]) -> list[str]:
+    return [c for c in header if c not in SHARED_COLUMNS][:3]
+
+
+def _wells_projection(rows: list[dict[str, str]], composition_columns: list[str]) -> list[dict[str, Any]]:
+    wells = []
+    for row in rows:
+        pos = _parse_well(row.get("Well", ""))
+        if not pos:
+            continue
+        r, c = pos
+        wells.append({
+            "row": r,
+            "col": c,
+            "type": (row.get("Type") or "").strip(),
+            "name": row.get("Name") or "",
+            "fields": [{"label": col, "value": row.get(col, "")} for col in composition_columns],
+        })
+    return wells
+
+
+def _update_provenance(container_dir: Path, edited_columns: set[str]) -> None:
+    path = container_dir / "build" / "provenance.yaml"
+    if not path.is_file() or not edited_columns:
+        return
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    columns = doc.setdefault("columns", {})
+    for column in edited_columns:
+        # A direct widget edit is unambiguous: a human typed it, so it is
+        # `source`, with no judgment call needed. This drops any prior note,
+        # since that note explained a value this edit has now replaced.
+        columns[column] = {"state": "source"}
+    path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+def _run_checker(container_dir: Path) -> str:
+    platemap = container_dir / "build" / "platemap.csv"
+    provenance = container_dir / "build" / "provenance.yaml"
+    cmd = ["python3", str(CHECKER_SCRIPT), str(platemap), "--plate", "384", "--instrument", "platereader"]
+    if provenance.is_file():
+        cmd += ["--provenance", str(provenance)]
+    # The checker's own source/recipe pins resolve against the invocation
+    # directory, per MANIFEST_V0.md's path-resolution decision, so cwd is
+    # set to the container root explicitly rather than left to whatever
+    # directory this process happened to start in.
+    result = subprocess.run(cmd, cwd=container_dir, capture_output=True, text=True, timeout=60)
+    return result.stdout
+
+
+FINDING_RE = re.compile(r"^\s*\[(blocking|warn|info)\s*\]\s+(.*)$")
+
+
+def _parse_findings(checker_output: str) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    findings = []
+    for line in checker_output.splitlines():
+        m = FINDING_RE.match(line)
+        if not m:
+            continue
+        level, message = m.group(1), m.group(2)
+        wells = sorted({f"{r}{c}" for r, c in WELL_TOKEN_RE.findall(message)})
+        findings.append({"level": level, "message": message, "wells": wells})
+    summary = {
+        "blocking": sum(1 for f in findings if f["level"] == "blocking"),
+        "warn": sum(1 for f in findings if f["level"] == "warn"),
+        "info": sum(1 for f in findings if f["level"] == "info"),
+    }
+    return findings, summary
+
+
+def _write_platemap_and_check(
+    container_dir: Path, header: list[str], rows: list[dict[str, str]], source_columns: set[str]
+) -> dict[str, Any]:
+    """The shared tail: write the file, mark the given columns `source` in
+    provenance, run the real checker, and keep `manifest.json.status` honest.
+    Both a direct edit and a platemap upload call this, so the two can never
+    disagree about what counts as a successful write.
+    """
+    _write_platemap(container_dir, header, rows)
+    _update_provenance(container_dir, source_columns)
+    checker_output = _run_checker(container_dir)
+    findings, summary = _parse_findings(checker_output)
+
+    any_filled = any(v.strip() for row in rows for k, v in row.items() if k != "Well")
+    _update_manifest(container_dir, status={"platemap_recorded": any_filled})
+
+    composition_columns = _composition_columns(header)
+    return {
+        "header": header,
+        "rows": rows,
+        "wells": _wells_projection(rows, composition_columns),
+        "findings": findings,
+        "summary": summary,
+        "checker_raw": checker_output,
+    }
+
+
+def write_and_check(container: str, well_ids: list[str], edits: dict[str, str]) -> dict[str, Any]:
+    """The shared function. Chunk 4's assistant tool use calls this too."""
+    container_dir = _container_dir(container)
+    header, rows = _read_platemap(container_dir)
+
+    targets = {w.strip().upper() for w in well_ids}
+    edited_columns = {c for c in edits if c in header}
+    for row in rows:
+        if row.get("Well", "").strip().upper() in targets:
+            for column, value in edits.items():
+                if column in header:
+                    row[column] = value
+
+    return _write_platemap_and_check(container_dir, header, rows, edited_columns)
+
+
+def upload_platemap(container: str, csv_content: str) -> dict[str, Any]:
+    """Reverses part of the 2026-10-17 decision that dropped file upload, after
+    discussion: a scientist can now bring in a platemap built elsewhere
+    through a file picker. This is a transport step for a file already
+    authored outside the app, same as placing it on disk directly, so it does
+    not touch the separate 'chat reviews, it does not generate' decision.
+    """
+    container_dir = _container_dir(container)
+    (container_dir / "build").mkdir(exist_ok=True)
+    try:
+        reader = csv.DictReader(io.StringIO(csv_content))
+        header = reader.fieldnames or []
+        # Sanitized against the header, not trusted as-is: an uploaded file
+        # can have ragged rows (a trailing comma, a short row) in a way the
+        # app's own previously-written files never do.
+        rows = [{col: (row.get(col) or "") for col in header} for row in reader]
+    except csv.Error as err:
+        raise HTTPException(400, f"could not parse the uploaded CSV: {err}")
+    if not header:
+        raise HTTPException(400, "the uploaded file has no header row")
+
+    return _write_platemap_and_check(container_dir, header, rows, set(header) - {"Well"})
+
+
+def read_platemap(container: str) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    header, rows = _read_platemap(container_dir)
+    composition_columns = _composition_columns(header)
+    experiment = rows[0].get("Experiment", "") if rows else ""
+    return {
+        "experiment": experiment,
+        "header": header,
+        "rows": rows,
+        "wells": _wells_projection(rows, composition_columns),
+    }
+
+
+def _slugify(title: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", title.strip().lower()).strip("-")
+    return slug or "experiment"
+
+
+def _myst_yml(experiment_id: str, title: str, build_date: str) -> str:
+    # Modeled directly on examples/20260925-dna-titration/myst.yml, the one
+    # real container this project has, rather than guessed from the spec
+    # alone. The plugin path is relative to this file's own folder, which is
+    # the same depth under the repo root for every container.
+    escaped_title = title.replace("'", "''")
+    return (
+        "version: 1\n"
+        "project:\n"
+        f"  id: {experiment_id}\n"
+        f"  title: '{escaped_title}'\n"
+        f"  date: '{build_date}'\n"
+        "  toc:\n"
+        "    - file: experiment.md\n"
+        "  plugins:\n"
+        "    - ../../plugins/platemap/platemap.mjs\n"
+        "site:\n"
+        "  template: article-theme\n"
+    )
+
+
+def _experiment_status_label(container_dir: Path, manifest: dict[str, Any]) -> str:
+    """One word for the catalog's STATUS column, in the wireframe's own
+    Planned -> Built -> Measured -> Packed progression. Derived only from
+    fields the manifest already tracks, nothing new to maintain.
+    """
+    packs_dir = container_dir / "_packs"
+    if packs_dir.is_dir() and any(packs_dir.iterdir()):
+        return "Packed"
+    status = manifest.get("status", {})
+    if status.get("figures_generated") or status.get("measurements_linked"):
+        return "Measured"
+    if status.get("platemap_recorded"):
+        return "Built"
+    return "Planned"
+
+
+def list_experiments() -> list[dict[str, Any]]:
+    """Backs both the toolbar's experiment picker and the Experiments catalog
+    screen (added 2026-10-19, reversing this file's earlier 'out of scope for
+    this MVP' note on that screen -- a deliberate, confirmed scope change, not
+    a silent one). The findability readout (sharing tiers) stays cut per
+    PHASE4-SCOPE.md's 2026-10-18 decision, so this still reports nothing about
+    sharing.
+    """
+    found = []
+    for root in (REPO_ROOT / "examples", EXPERIMENTS_ROOT):
+        if not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
+            if not child.is_dir():
+                continue
+            manifest = _read_manifest(child)
+            if manifest is None:
+                continue
+            _, rows = _read_platemap(child)
+            files = manifest.get("files", {})
+            found.append({
+                "container": f"{root.name}/{child.name}",
+                "id": manifest.get("id"),
+                "title": manifest.get("title"),
+                "version": manifest.get("version"),
+                "build_date": manifest.get("build_date"),
+                "status_label": _experiment_status_label(child, manifest),
+                "wells_used": len(rows),
+                "measurements_count": len(files.get("measurements", [])),
+                "figures_count": len(files.get("figures", [])),
+            })
+    return found
+
+
+def create_experiment(title: str) -> dict[str, Any]:
+    """Implicit Phase 2 scope: mint the UUID and write the container skeleton
+    before any chat turn exists, since nothing earlier in the MVP does this.
+    """
+    title = title.strip() or "Untitled experiment"
+    build_date = datetime.date.today().isoformat()
+    slug = _slugify(title)
+    dirname = f"{build_date.replace('-', '')}-{slug}"
+    container_dir = EXPERIMENTS_ROOT / dirname
+    if container_dir.exists():
+        raise HTTPException(409, f"container already exists: experiments/{dirname}")
+
+    experiment_id = str(uuid.uuid4())
+    (container_dir / "build").mkdir(parents=True)
+
+    manifest = {
+        "manifest_version": "v0-draft",
+        "id": experiment_id,
+        "version": 1,
+        "title": title,
+        "build_date": build_date,
+        "mode": "plan",
+        "files": {
+            "narrative": "experiment.md",
+            "platemap": "build/platemap.csv",
+            "composition": "build/composition.csv",
+            "provenance": "build/provenance.yaml",
+            "parts": [],
+            "measurements": [],
+            "figures": [],
+        },
+        "status": {
+            "platemap_recorded": False,
+            "measurements_linked": False,
+            "figures_generated": False,
+            "annotation_written": False,
+        },
+    }
+    (container_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    (container_dir / "experiment.md").write_text(f"# {title}\n", encoding="utf-8")
+    (container_dir / "myst.yml").write_text(_myst_yml(experiment_id, title, build_date), encoding="utf-8")
+    # mystmd resolves an anywidget's ESM path against the document's own
+    # folder, not the plugin's, confirmed from the real plugin's own README
+    # during Phase 0. Every container needs its own copy beside experiment.md,
+    # the same way the hand-built Phase 0 example carries one. Missing here
+    # until a stress test of a container the app itself created, not the
+    # hand-built one, caught it: Preview silently failed to render the widget.
+    shutil.copy2(
+        REPO_ROOT / "plugins" / "platemap" / "platemap-widget.mjs",
+        container_dir / "platemap-widget.mjs",
+    )
+
+    return {"container": f"experiments/{dirname}", "id": experiment_id, "title": title}
+
+
+def _sha256_url(url: str) -> str:
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=60) as response:
+        while True:
+            chunk = response.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def attach_measurement(
+    container: str,
+    source_kind: str,
+    source_value: str,
+    instrument: str,
+    instrument_class: str,
+    read_type: str,
+) -> dict[str, Any]:
+    """Pulled forward from the 'Build & measure' phase, after discussion:
+    that phase's own merge-check and multi-measurement handling stay
+    deferred, but a container built through the app had no way at all to
+    reference a measurement, so Write's CDK tool had nothing real to analyze
+    except the one hand-built example. Matches the real `.ref` format from
+    MANIFEST_V0.md exactly, the same one `examples/20260925-dna-titration`
+    already uses, rather than inventing a new one.
+
+    Measurement data is never copied into the container, by the same
+    principle `measurements/*.ref` already follows: a `path` source is read
+    once, in place, to compute its checksum, and `check-platemap.py` and the
+    CDK read it the same way afterward. A `url` source is fetched once, the
+    same way, to compute that checksum, and nothing downloaded is kept.
+    """
+    if source_kind not in ("path", "url"):
+        raise HTTPException(400, "source_kind must be 'path' or 'url'")
+    if instrument_class not in ("platereader", "microscope"):
+        raise HTTPException(400, "instrument_class must be 'platereader' or 'microscope'")
+
+    container_dir = _container_dir(container)
+    measurements_dir = container_dir / "measurements"
+    measurements_dir.mkdir(exist_ok=True)
+
+    if source_kind == "path":
+        source_path = Path(source_value).expanduser().resolve()
+        if not source_path.is_file():
+            raise HTTPException(400, f"no such file: {source_value}")
+        sha256 = _sha256_file(source_path)
+        # Relative to measurements/ itself, per MANIFEST_V0.md: a .ref's path
+        # resolves against its own folder, not the container root.
+        file_block = {"path": os.path.relpath(source_path, measurements_dir), "sha256": sha256}
+        name_hint = source_path.stem
+    else:
+        try:
+            sha256 = _sha256_url(source_value)
+        except (urllib.error.URLError, TimeoutError) as err:
+            raise HTTPException(400, f"could not fetch the URL: {err}")
+        file_block = {"url": source_value, "sha256": sha256}
+        name_hint = source_value.rstrip("/").rsplit("/", 1)[-1] or "measurement"
+
+    slug = _slugify(f"{instrument}-{name_hint}")
+    ref_path = measurements_dir / f"{slug}.ref"
+    suffix = 2
+    while ref_path.exists():
+        ref_path = measurements_dir / f"{slug}-{suffix}.ref"
+        suffix += 1
+
+    doc = {
+        "kind": "measurement",
+        "instrument": instrument,
+        "instrument_class": instrument_class,
+        "read_type": read_type or "unspecified",
+        "file": file_block,
+        "platemap": "../build/platemap.csv",
+    }
+    ref_path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+    rel_ref = f"measurements/{ref_path.name}"
+    _update_manifest(container_dir, status={"measurements_linked": True}, add_files={"measurements": [rel_ref]})
+
+    return {"ok": True, "ref": rel_ref, "sha256": sha256}
+
+
+# Phase 3, chunk 2: the annotation editor and the block-insertion panel.
+# `experiment.md` is one raw Markdown file the scientist edits directly, not
+# a set of fields the app reassembles. The block panel only inserts text at
+# the scientist's own cursor; it never edits the file on its own. Decided in
+# PHASE3-SCOPE.md: `{platemap}` is the one real custom directive, figures use
+# MyST's own native `figure` directive, and `{nucleus-conditions}`,
+# `{nucleus-measurements}`, and `{nucleus-provenance}` are either deferred or
+# dropped entirely, so this function only ever offers platemap and figure
+# blocks.
+
+
+def _read_experiment_md(container_dir: Path) -> str:
+    path = container_dir / "experiment.md"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def _available_blocks(container_dir: Path) -> list[dict[str, str]]:
+    blocks: list[dict[str, str]] = []
+    if (container_dir / "build" / "platemap.csv").is_file():
+        blocks.append({
+            "id": "platemap",
+            "label": "Plate layout",
+            "snippet": "```{platemap} build/platemap.csv\n```",
+        })
+
+    figures_dir = container_dir / "figures"
+    if figures_dir.is_dir():
+        for json_path in sorted(figures_dir.glob("*.json")):
+            stem = json_path.stem
+            if not (figures_dir / f"{stem}.svg").is_file():
+                continue
+            try:
+                record = json.loads(json_path.read_text(encoding="utf-8"))
+            except ValueError:
+                continue
+            caption = record.get("caption", "")
+            blocks.append({
+                "id": f"figure-{stem}",
+                "label": f"Figure: {stem}",
+                "snippet": f"```{{figure}} figures/{stem}.svg\n:label: {stem}\n\n{caption}\n```",
+            })
+    return blocks
+
+
+def get_write_state(container: str) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    return {
+        "experiment_md": _read_experiment_md(container_dir),
+        "blocks": _available_blocks(container_dir),
+    }
+
+
+def save_experiment_md(container: str, content: str) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    (container_dir / "experiment.md").write_text(content, encoding="utf-8")
+    has_narrative = any(line.strip() and not line.strip().startswith("#") for line in content.splitlines())
+    _update_manifest(container_dir, status={"annotation_written": has_narrative})
+    return {"ok": True}
+
+
+SYSTEM_PROMPT = (
+    "You are Nucleus Bench's Design-screen assistant. Platemap authoring happens outside "
+    "this app, in Excel or by hand. Your job is review and integration, not generation. "
+    "Explain check-platemap.py findings in plain language, using the build-platemap skill's "
+    "own rules, not rules you make up yourself. Check the platemap against "
+    "build/composition.csv and the DNA parts in provenance.yaml, for the kind of mismatch "
+    "the checker's mechanical rules miss. When you find a concrete fix, apply it with the "
+    "apply_platemap_edit tool. You have no other way to write files, and you must not try "
+    "to edit, create, or run anything outside that one tool."
+)
+
+
+def _make_edit_tool(container: str, last_result: dict[str, Any]):
+    """One instance of this tool per chat session, bound by closure to that
+    session's own container, so the assistant can never target another
+    experiment's files even if it tried to. `last_result` is a shared dict
+    the chat websocket reads after each turn, since the tool's return value
+    goes to the model, not back to our own handler.
+    """
+
+    @tool(
+        "apply_platemap_edit",
+        "Write an edit to one or more wells in this experiment's platemap. Updates "
+        "build/platemap.csv and provenance.yaml, then runs the real checker. This is the "
+        "only way to change the platemap in this session.",
+        {"wells": list, "edits": dict},
+    )
+    async def apply_platemap_edit(args: dict[str, Any]) -> dict[str, Any]:
+        result = write_and_check(container, args["wells"], args["edits"])
+        last_result["value"] = result
+        lines = [
+            f"{result['summary']['blocking']} blocking, {result['summary']['warn']} warn, "
+            f"{result['summary']['info']} info"
+        ]
+        for finding in result["findings"]:
+            wells = ", ".join(finding["wells"]) or "plate-wide"
+            lines.append(f"[{finding['level']}] ({wells}) {finding['message']}")
+        return {"content": [{"type": "text", "text": "\n".join(lines)}]}
+
+    return apply_platemap_edit
+
+
+# One persistent ClaudeSDKClient per open experiment (decision 2), not one
+# global session. Keyed by container path, created on first chat message,
+# left connected across turns so context carries without resending the
+# transcript by hand.
+_CHAT_SESSIONS: dict[str, ClaudeSDKClient] = {}
+_CHAT_LAST_EDIT: dict[str, dict[str, Any]] = {}
+
+
+async def _get_chat_session(container: str) -> ClaudeSDKClient:
+    if container in _CHAT_SESSIONS:
+        return _CHAT_SESSIONS[container]
+
+    container_dir = _container_dir(container)
+    last_result: dict[str, Any] = {}
+    _CHAT_LAST_EDIT[container] = last_result
+    edit_tool = _make_edit_tool(container, last_result)
+    nucleus_bench_tools = create_sdk_mcp_server(
+        name="nucleus_bench", version="0.1.0", tools=[edit_tool]
+    )
+    options = ClaudeAgentOptions(
+        cwd=str(container_dir),
+        plugins=[{"type": "local", "path": str(PLUGIN_PATH)}],
+        mcp_servers={"nucleus_bench": nucleus_bench_tools},
+        # The locked-down pattern the Agent SDK docs themselves recommend:
+        # allowed_tools plus permission_mode "dontAsk" means exactly these
+        # tools run, and every other call is denied rather than prompted.
+        allowed_tools=["Skill", "Read", "mcp__nucleus_bench__apply_platemap_edit"],
+        permission_mode="dontAsk",
+        system_prompt={"type": "preset", "preset": "claude_code", "append": SYSTEM_PROMPT},
+        # Without this, the session also loads whatever skills, plugins, and
+        # CLAUDE.md files happen to exist in ~/.claude/ on the machine Nucleus
+        # Bench runs on, same as an interactive Claude Code session would.
+        # Confirmed by testing: an unset setting_sources pulled in every
+        # unrelated skill installed on this development machine alongside
+        # build-platemap. The Agent SDK's own docs call default query()
+        # options unsafe for this kind of isolation.
+        setting_sources=[],
+    )
+    client = ClaudeSDKClient(options=options)
+    await client.connect()
+    _CHAT_SESSIONS[container] = client
+    return client
+
+
+# Phase 3, chunk 1: the local MyST preview. One-shot build, not a live dev
+# server. `myst build --html --ci` writes static output to the container's
+# own `_build/html/`, which the existing repo-root static mount below
+# already serves, so there is nothing extra to wire up once it is built.
+MYST_BUILD_TIMEOUT = 180  # a cold run downloads and caches a template; later runs are fast
+
+
+def build_preview(container: str) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    url_path = f"/{container}/_build/html"
+    # mystmd's own build log names this exact fix: "To set a baseurl (e.g.
+    # GitHub pages) use the BASE_URL environment variable." Without it, every
+    # asset path in the built HTML is root-relative, which 404s here, since
+    # this container is served from a path nested under the repo root, not
+    # from the server's own root. Confirmed by a real build: unset, every JS
+    # and CSS asset 404s and the platemap widget never renders; set, it works.
+    env = {**os.environ, "BASE_URL": url_path}
+    try:
+        result = subprocess.run(
+            ["myst", "build", "--html", "--ci"],
+            cwd=container_dir,
+            capture_output=True,
+            text=True,
+            timeout=MYST_BUILD_TIMEOUT,
+            env=env,
+        )
+    except FileNotFoundError:
+        raise HTTPException(500, "the `myst` CLI is not on PATH")
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, f"myst build did not finish within {MYST_BUILD_TIMEOUT}s")
+
+    log = ((result.stdout or "") + (result.stderr or ""))[-4000:]
+    index = container_dir / "_build" / "html" / "index.html"
+    if not index.is_file():
+        raise HTTPException(500, f"myst build did not produce index.html -- log:\n{log}")
+
+    return {"ok": result.returncode == 0, "url": f"{url_path}/index.html", "log": log}
+
+
+# Phase 3, chunk 3: `run_cdk_analysis` and Write's own chat session. Settled
+# in PHASE3-SCOPE.md: the user wants a figure generated in place, combining
+# the platemap and a measurement file through the real CDK, with variants,
+# not only a reference to a figure made elsewhere. One custom tool writes and
+# runs a script, the same narrow-tool pattern as `apply_platemap_edit`, in
+# `.venv-cdk`'s own interpreter, kept separate from `.venv-app` since
+# `nucleus-cdk` pulls in `torch` and several imaging libraries Design's own
+# tool surface does not need. This runs in its own session, not Design's:
+# `ClaudeAgentOptions` is fixed once a session connects, so a session locked
+# to three tools with no execution cannot also be the one that writes and
+# runs code.
+CDK_PYTHON = REPO_ROOT / ".venv-cdk" / "bin" / "python3"
+CDK_TIMEOUT = 180  # CDK's own imports (torch, imaging libraries) are not fast to load
+
+WRITE_SYSTEM_PROMPT = (
+    "You are Nucleus Bench's Write-screen assistant. You have two jobs. First, draft the "
+    "experiment's narrative text (Aim, What we did, Observations, Next) from its own data when "
+    "asked, as plain prose the scientist copies into their own annotation by hand. Second, "
+    "generate a figure, or a variant of one, a relabeling, a subset by condition, a downsample, "
+    "with the run_cdk_analysis tool. When figures/fig-NN.py already exists, read it first and "
+    "adapt its pattern rather than starting from nothing. Every figure is saved as a real, "
+    "rerunnable script, never only shown as output, since that is this project's own rule for "
+    "keeping analysis auditable. You have no way to write experiment.md yourself. Only "
+    "run_cdk_analysis writes files, and only inside figures/."
+)
+
+
+def _sha256_file(path: Path) -> str | None:
+    if not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _cdk_version() -> str | None:
+    try:
+        result = subprocess.run(
+            [str(CDK_PYTHON), "-c", "import importlib.metadata as m; print(m.version('nucleus-cdk'))"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def run_cdk_script(
+    container: str, script: str, output_name: str, caption: str, conditions_shown: list[str]
+) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    figures_dir = container_dir / "figures"
+    figures_dir.mkdir(exist_ok=True)
+
+    # output_name becomes a filename directly below, so it needs sanitizing
+    # the same way a slug does elsewhere in this file.
+    safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", output_name).strip("-") or "fig-untitled"
+    script_path = figures_dir / f"{safe_name}.py"
+    script_path.write_text(script, encoding="utf-8")
+
+    if not CDK_PYTHON.is_file():
+        return {
+            "ok": False,
+            "error": f"no CDK interpreter at {CDK_PYTHON}. Install nucleus-cdk into .venv-cdk first.",
+        }
+
+    try:
+        result = subprocess.run(
+            [str(CDK_PYTHON), str(script_path)],
+            cwd=container_dir,
+            capture_output=True,
+            text=True,
+            timeout=CDK_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"the script did not finish within {CDK_TIMEOUT}s"}
+
+    log = ((result.stdout or "") + (result.stderr or ""))[-4000:]
+    svg_path = figures_dir / f"{safe_name}.svg"
+    if result.returncode != 0 or not svg_path.is_file():
+        return {"ok": False, "error": "the script did not produce an SVG", "log": log}
+
+    # The figure record matches MANIFEST_V0.md's own schema, as far as this
+    # tool can fill it in automatically. The measurement pin is left out
+    # rather than faked, since the tool has no reliable way to know which
+    # measurement file the script actually read.
+    record = {
+        "label": safe_name,
+        "caption": caption,
+        "code": f"figures/{safe_name}.py",
+        "cdk_version": _cdk_version(),
+        "platemap": {
+            "path": "build/platemap.csv",
+            "sha256": _sha256_file(container_dir / "build" / "platemap.csv"),
+        },
+        "conditions_shown": conditions_shown,
+    }
+    json_path = figures_dir / f"{safe_name}.json"
+    json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+    _update_manifest(
+        container_dir,
+        status={"figures_generated": True},
+        add_files={"figures": [f"figures/{safe_name}.py", f"figures/{safe_name}.svg", f"figures/{safe_name}.json"]},
+    )
+
+    return {
+        "ok": True,
+        "output_name": safe_name,
+        "svg": f"figures/{safe_name}.svg",
+        "json": f"figures/{safe_name}.json",
+        "log": log,
+    }
+
+
+def _make_cdk_tool(container: str):
+    @tool(
+        "run_cdk_analysis",
+        "Write a CDK analysis script to figures/<output_name>.py and run it with nucleus-cdk's "
+        "own Python interpreter. The script should save its plot to "
+        "figures/<output_name>.svg. Give a caption and the list of conditions the figure shows; "
+        "on a successful run this also writes figures/<output_name>.json, the figure record, "
+        "so the block panel in Write can offer it.",
+        {"script": str, "output_name": str, "caption": str, "conditions_shown": list},
+    )
+    async def run_cdk_analysis(args: dict[str, Any]) -> dict[str, Any]:
+        result = run_cdk_script(
+            container,
+            args["script"],
+            args["output_name"],
+            args.get("caption", ""),
+            args.get("conditions_shown", []),
+        )
+        if result["ok"]:
+            text = f"Wrote {result['svg']} and {result['json']}."
+        else:
+            text = f"The script did not produce a usable figure.\n\n{result.get('error', '')}\n{result.get('log', '')}"
+        return {"content": [{"type": "text", "text": text}]}
+
+    return run_cdk_analysis
+
+
+_WRITE_CHAT_SESSIONS: dict[str, ClaudeSDKClient] = {}
+
+
+async def _get_write_chat_session(container: str) -> ClaudeSDKClient:
+    if container in _WRITE_CHAT_SESSIONS:
+        return _WRITE_CHAT_SESSIONS[container]
+
+    container_dir = _container_dir(container)
+    cdk_tool = _make_cdk_tool(container)
+    write_tools = create_sdk_mcp_server(
+        name="nucleus_bench_write", version="0.1.0", tools=[cdk_tool]
+    )
+    options = ClaudeAgentOptions(
+        cwd=str(container_dir),
+        mcp_servers={"nucleus_bench_write": write_tools},
+        allowed_tools=["Read", "mcp__nucleus_bench_write__run_cdk_analysis"],
+        permission_mode="dontAsk",
+        system_prompt={"type": "preset", "preset": "claude_code", "append": WRITE_SYSTEM_PROMPT},
+        setting_sources=[],
+    )
+    client = ClaudeSDKClient(options=options)
+    await client.connect()
+    _WRITE_CHAT_SESSIONS[container] = client
+    return client
+
+
+# Phase 4, chunk 1: the completeness and container-contents panel from the
+# wireframe's own "Pack & share" screen. It reads `manifest.json.status` and
+# `manifest.json.files` directly rather than re-deriving them from the file
+# system, now that write_and_check, save_experiment_md, and run_cdk_script
+# above all keep those fields current on every write. A container with no
+# manifest.json (none exist yet, but MANIFEST_V0.md leaves the file optional)
+# reports no items and no contents, rather than failing.
+STATUS_LABELS = {
+    "platemap_recorded": "Platemap recorded",
+    "measurements_linked": "Measurements linked",
+    "figures_generated": "Figures generated",
+    "annotation_written": "Annotation written",
+}
+
+
+def get_completeness(container: str) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    manifest = _read_manifest(container_dir)
+    if manifest is None:
+        return {"id": None, "version": None, "title": None, "items": [], "contents": {}, "notes": []}
+
+    status = manifest.get("status", {})
+    items = [
+        {"key": key, "label": label, "state": "done" if status.get(key) else "todo"}
+        for key, label in STATUS_LABELS.items()
+    ]
+    return {
+        "id": manifest.get("id"),
+        "version": manifest.get("version"),
+        "title": manifest.get("title"),
+        "items": items,
+        "contents": manifest.get("files", {}),
+        "notes": manifest.get("open_items", []),
+    }
+
+
+def pack_container(container: str) -> dict[str, Any]:
+    """Phase 4, chunk 2: a 'Pack vN' action. It snapshots the live container
+    under `_packs/v<N>/`, an immutable copy of every file `manifest.json.files`
+    lists, plus a frozen copy of `manifest.json` itself, both exactly as they
+    stood at pack time. `manifest.json.version` on the live container always
+    names the version still being worked toward, never one already packed, so
+    packing writes `_packs/v<version>/` first, then bumps the live version by
+    one. Packing never overwrites an existing version, and it never checks
+    completeness first, matching the wireframe's own stance: an incomplete
+    container can still be packed, since the manifest already records what is
+    missing.
+    """
+    container_dir = _container_dir(container)
+    manifest = _read_manifest(container_dir)
+    if manifest is None:
+        raise HTTPException(400, f"no manifest.json to pack: {container}")
+
+    version = manifest["version"]
+    pack_dir = container_dir / "_packs" / f"v{version}"
+    if pack_dir.exists():
+        raise HTTPException(409, f"version {version} is already packed, at _packs/v{version}")
+    pack_dir.mkdir(parents=True)
+
+    files = manifest.get("files", {})
+    paths = [p for p in (files.get("narrative"), files.get("platemap"),
+                          files.get("composition"), files.get("provenance")) if p]
+    for key in ("parts", "measurements", "figures"):
+        paths.extend(files.get(key, []))
+
+    copied = []
+    for rel_path in paths:
+        src = container_dir / rel_path
+        if not src.is_file():
+            continue
+        dst = pack_dir / rel_path
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        copied.append(rel_path)
+
+    (pack_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    manifest["version"] = version + 1
+    (container_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "ok": True,
+        "version": version,
+        "pack_dir": f"{container}/_packs/v{version}",
+        "files": copied,
+        "next_version": version + 1,
+    }
+
+
+def _github_request(method: str, path: str, token: str, body: dict[str, Any] | None = None) -> tuple[int, dict[str, Any] | None]:
+    url = f"{GITHUB_API_BASE}{path}"
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    request = urllib.request.Request(url, data=data, method=method)
+    request.add_header("Authorization", f"Bearer {token}")
+    request.add_header("Accept", "application/vnd.github+json")
+    request.add_header("User-Agent", "nucleus-bench")
+    if data is not None:
+        request.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            raw = response.read()
+            return response.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as err:
+        raw = err.read()
+        return err.code, (json.loads(raw) if raw else None)
+
+
+def push_pack(container: str, version: int | None = None) -> dict[str, Any]:
+    """Phase 4, chunk 3: push one packed version to a GitHub repo over the
+    REST API directly, with no local git install needed. Pushes every file
+    under that pack's own `_packs/v<N>/` folder, to `devnotes/<id>/` in the
+    target repo, on its default branch. The one exception is `manifest.json`
+    itself: the pack's own copy is the full container manifest, but the
+    pushed copy is a small pointer back to the real container (its id,
+    version, and local path), per PHASE4-SCOPE.md's "a pointer, not a copy"
+    rule. With no `version` given, this pushes the most recently packed
+    version, since the live container's own `manifest.json.version` always
+    names the version still being worked toward, one past the last pack.
+    """
+    if not GITHUB_TOKEN:
+        raise HTTPException(400, "GITHUB_TOKEN is not set in this process's environment")
+    if not GITHUB_REPO:
+        raise HTTPException(400, "GITHUB_REPO is not set (expected 'owner/repo')")
+
+    container_dir = _container_dir(container)
+    manifest = _read_manifest(container_dir)
+    if manifest is None:
+        raise HTTPException(400, f"no manifest.json to push: {container}")
+
+    target_version = version if version is not None else manifest["version"] - 1
+    pack_dir = container_dir / "_packs" / f"v{target_version}"
+    if target_version < 1 or not pack_dir.is_dir():
+        raise HTTPException(404, f"no pack at version {target_version}; run Pack first")
+
+    experiment_id = manifest["id"]
+    repo_prefix = f"devnotes/{experiment_id}"
+    owner, repo = GITHUB_REPO.split("/", 1)
+
+    pointer_manifest = {
+        "pointer_to_container": True,
+        "container_id": experiment_id,
+        "container_version": target_version,
+        "container_path": container,
+        "title": manifest.get("title"),
+    }
+
+    uploads: list[tuple[str, bytes]] = []
+    for path in sorted(pack_dir.rglob("*")):
+        if path.is_dir():
+            continue
+        rel = path.relative_to(pack_dir).as_posix()
+        if rel == "manifest.json":
+            continue
+        uploads.append((f"{repo_prefix}/{rel}", path.read_bytes()))
+    uploads.append((f"{repo_prefix}/manifest.json", (json.dumps(pointer_manifest, indent=2) + "\n").encode("utf-8")))
+
+    pushed = []
+    for repo_path, content in uploads:
+        status, existing = _github_request("GET", f"/repos/{owner}/{repo}/contents/{repo_path}", GITHUB_TOKEN)
+        sha = existing.get("sha") if status == 200 and existing else None
+        body_payload: dict[str, Any] = {
+            "message": f"Pack v{target_version}: {manifest.get('title', experiment_id)}",
+            "content": base64.b64encode(content).decode("ascii"),
+        }
+        if sha:
+            body_payload["sha"] = sha
+        put_status, put_result = _github_request(
+            "PUT", f"/repos/{owner}/{repo}/contents/{repo_path}", GITHUB_TOKEN, body_payload
+        )
+        if put_status not in (200, 201):
+            raise HTTPException(502, f"GitHub push failed for {repo_path}: {put_status} {put_result}")
+        pushed.append(repo_path)
+
+    return {"ok": True, "repo": GITHUB_REPO, "path": repo_prefix, "version": target_version, "files": pushed}
+
+
+app = FastAPI()
+
+
+class WriteAndCheckRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    wells: list[str]
+    edits: dict[str, str]
+
+
+class CreateExperimentRequest(BaseModel):
+    title: str
+
+
+class UploadPlatemapRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    csv_content: str
+
+
+class AttachMeasurementRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    source_kind: str
+    source_value: str
+    instrument: str
+    instrument_class: str
+    read_type: str = ""
+
+
+class PreviewRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+
+
+class PackRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+
+
+class PushRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    version: int | None = None
+
+
+class SaveExperimentMdRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    content: str
+
+
+@app.get("/api/platemap")
+def get_platemap(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
+    return read_platemap(container)
+
+
+@app.get("/api/completeness")
+def get_completeness_endpoint(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
+    return get_completeness(container)
+
+
+@app.post("/api/pack")
+def post_pack(body: PackRequest) -> dict[str, Any]:
+    return pack_container(body.container)
+
+
+@app.post("/api/push")
+def post_push(body: PushRequest) -> dict[str, Any]:
+    return push_pack(body.container, body.version)
+
+
+@app.post("/api/write-and-check")
+def post_write_and_check(body: WriteAndCheckRequest) -> dict[str, Any]:
+    return write_and_check(body.container, body.wells, body.edits)
+
+
+@app.post("/api/platemap/upload")
+def post_upload_platemap(body: UploadPlatemapRequest) -> dict[str, Any]:
+    return upload_platemap(body.container, body.csv_content)
+
+
+@app.post("/api/measurements/attach")
+def post_attach_measurement(body: AttachMeasurementRequest) -> dict[str, Any]:
+    return attach_measurement(
+        body.container, body.source_kind, body.source_value,
+        body.instrument, body.instrument_class, body.read_type,
+    )
+
+
+@app.get("/api/experiments")
+def get_experiments() -> list[dict[str, Any]]:
+    return list_experiments()
+
+
+@app.post("/api/experiments")
+def post_create_experiment(body: CreateExperimentRequest) -> dict[str, Any]:
+    return create_experiment(body.title)
+
+
+@app.post("/api/preview")
+def post_preview(body: PreviewRequest) -> dict[str, Any]:
+    return build_preview(body.container)
+
+
+@app.get("/api/write")
+def get_write(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
+    return get_write_state(container)
+
+
+@app.post("/api/write")
+def post_write(body: SaveExperimentMdRequest) -> dict[str, Any]:
+    return save_experiment_md(body.container, body.content)
+
+
+@app.websocket("/ws/chat")
+async def chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> None:
+    await websocket.accept()
+    try:
+        client = await _get_chat_session(container)
+    except HTTPException as exc:
+        await websocket.send_json({"type": "error", "message": exc.detail})
+        await websocket.close()
+        return
+
+    try:
+        while True:
+            user_text = await websocket.receive_text()
+            await client.query(user_text)
+            async for message in client.receive_response():
+                if isinstance(message, AssistantMessage):
+                    for block in message.content:
+                        if isinstance(block, TextBlock):
+                            await websocket.send_json({"type": "text", "text": block.text})
+                        elif isinstance(block, ToolUseBlock):
+                            await websocket.send_json(
+                                {"type": "tool_use", "name": block.name, "input": block.input}
+                            )
+                elif isinstance(message, ResultMessage):
+                    # After any turn, resend the platemap state fresh, the same
+                    # way the widget's own apply path does, so an edit the
+                    # assistant made shows up without a second round trip.
+                    # Prefer the edit tool's own result when this turn made
+                    # one, since it carries this turn's findings too, which a
+                    # plain re-read of the CSV would not reconstruct.
+                    last = _CHAT_LAST_EDIT.get(container, {}).pop("value", None)
+                    if last is not None:
+                        await websocket.send_json({"type": "state", **last})
+                    else:
+                        await websocket.send_json(
+                            {"type": "state", **read_platemap(container), "findings": []}
+                        )
+    except WebSocketDisconnect:
+        pass
+
+
+@app.websocket("/ws/write-chat")
+async def write_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> None:
+    await websocket.accept()
+    try:
+        client = await _get_write_chat_session(container)
+    except HTTPException as exc:
+        await websocket.send_json({"type": "error", "message": exc.detail})
+        await websocket.close()
+        return
+
+    try:
+        while True:
+            user_text = await websocket.receive_text()
+            await client.query(user_text)
+            async for message in client.receive_response():
+                if isinstance(message, AssistantMessage):
+                    for block in message.content:
+                        if isinstance(block, TextBlock):
+                            await websocket.send_json({"type": "text", "text": block.text})
+                        elif isinstance(block, ToolUseBlock):
+                            await websocket.send_json(
+                                {"type": "tool_use", "name": block.name, "input": block.input}
+                            )
+                elif isinstance(message, ResultMessage):
+                    # A figure may have been written this turn. The block
+                    # panel does not track state of its own, so this just
+                    # tells the frontend to re-fetch it rather than trying to
+                    # carry the new block through this message too.
+                    await websocket.send_json({"type": "done"})
+    except WebSocketDisconnect:
+        pass
+
+
+# Registered after the /api/* routes above: Starlette matches routes in
+# registration order, so this catch-all mount at "/" never shadows them.
+app.mount("/", StaticFiles(directory=str(REPO_ROOT), html=True), name="repo-root")

@@ -142,19 +142,65 @@
   #apply-btn { margin-top: 8px; width: 100%; padding: 8px 12px; font-size: 13px; }
   #empty-selection { font-size: 13px; color: var(--ink-muted); }
 
-  /* ---------- Full-screen overlays (Preview, Write, Pack & share) ---------- */
-  #preview-overlay, #write-overlay, #pack-overlay {
+  /* ---------- Full-screen overlays (Preview, Write, Pack & share, Experiments) ---------- */
+  #preview-overlay, #write-overlay, #pack-overlay, #experiments-overlay {
     position: fixed; inset: 0; background: var(--surface); z-index: 10;
     display: none; flex-direction: column;
   }
-  #preview-overlay.open, #write-overlay.open, #pack-overlay.open { display: flex; }
-  #preview-toolbar, #write-toolbar, #pack-toolbar {
+  #preview-overlay.open, #write-overlay.open, #pack-overlay.open, #experiments-overlay.open {
+    display: flex;
+  }
+  #preview-toolbar, #write-toolbar, #pack-toolbar, #experiments-toolbar {
     display: flex; align-items: center; gap: 10px; padding: 10px 16px;
     border-bottom: 1px solid var(--border); background: var(--surface-alt);
   }
   .overlay-title { font-size: 13.5px; font-weight: 650; margin-right: 4px; }
-  #preview-status, #write-status, #pack-status { font-size: 12px; color: var(--ink-muted); }
+  #preview-status, #write-status, #pack-status, #experiments-status {
+    font-size: 12px; color: var(--ink-muted);
+  }
   #preview-frame { flex: 1; border: none; width: 100%; }
+
+  /* ---------- Experiments catalog screen ---------- */
+  #experiments-body { flex: 1; overflow-y: auto; padding: 20px 28px; max-width: 1100px; }
+  .experiments-controls {
+    display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap;
+  }
+  .experiments-search {
+    flex: 1; min-width: 220px; font: inherit; font-size: 13px; padding: 7px 10px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface); color: inherit;
+  }
+  .filter-group {
+    display: flex; border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+  .filter-pill {
+    padding: 6px 12px; font-size: 12px; border: none; background: var(--surface);
+    color: var(--ink-secondary); cursor: pointer; font: inherit;
+  }
+  .filter-pill:not(:first-child) { border-left: 1px solid var(--border-strong); }
+  .filter-pill:hover { background: var(--surface-hover); }
+  .filter-pill.active { background: var(--ink); color: var(--surface); font-weight: 600; }
+  #experiments-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  #experiments-table th {
+    text-align: left; font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--ink-muted); padding: 8px 10px;
+    border-bottom: 1px solid var(--border-strong);
+  }
+  #experiments-table td { padding: 10px; border-bottom: 1px solid var(--border); }
+  .experiment-row { cursor: pointer; }
+  .experiment-row:hover { background: var(--surface-hover); }
+  .experiment-id { font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); }
+  .status-pill {
+    font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 10px;
+    display: inline-block;
+  }
+  .status-pill.status-planned { background: var(--border); color: var(--ink-secondary); }
+  .status-pill.status-built {
+    background: color-mix(in srgb, var(--accent) 18%, var(--surface)); color: var(--accent);
+  }
+  .status-pill.status-measured { background: var(--accent); color: var(--accent-ink); }
+  .status-pill.status-packed { background: var(--success); color: #fff; }
 
   /* ---------- Write screen ---------- */
   #write-body { flex: 1; display: grid; grid-template-columns: 280px 1fr 300px; min-height: 0; }
@@ -253,6 +299,7 @@
         <select id="experiment-picker">
           <option value="">Open experiment…</option>
         </select>
+        <button id="browse-experiments-btn" class="btn">Browse all</button>
         <button id="new-experiment-btn" class="btn btn-primary">New experiment</button>
       </div>
       <div class="toolbar-divider"></div>
@@ -327,6 +374,41 @@
           block's Markdown at the end of the text, as a starting point to edit. Nothing writes to
           disk until you click Save.</p>
       </div>
+    </div>
+  </div>
+  <div id="experiments-overlay">
+    <div id="experiments-toolbar">
+      <button id="experiments-back-btn" class="btn btn-quiet">← Back to Design</button>
+      <span class="overlay-title">Experiments</span>
+      <button id="experiments-new-btn" class="btn btn-primary">New experiment</button>
+      <span id="experiments-status"></span>
+    </div>
+    <div id="experiments-body">
+      <div class="experiments-controls">
+        <input id="experiments-search" class="experiments-search" type="text"
+               placeholder="Search by ID, title, or container…" autocomplete="off" />
+        <div class="filter-group" id="experiments-filter-group">
+          <button class="filter-pill active" data-filter="All" type="button">All</button>
+          <button class="filter-pill" data-filter="Planned" type="button">Planned</button>
+          <button class="filter-pill" data-filter="Built" type="button">Built</button>
+          <button class="filter-pill" data-filter="Measured" type="button">Measured</button>
+          <button class="filter-pill" data-filter="Packed" type="button">Packed</button>
+        </div>
+      </div>
+      <table id="experiments-table">
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Experiment</th>
+            <th>Status</th>
+            <th>Wells</th>
+            <th>Measurements</th>
+            <th>Figures</th>
+          </tr>
+        </thead>
+        <tbody id="experiments-tbody"></tbody>
+      </table>
+      <p class="note" id="experiments-empty" style="display:none;">No experiments match.</p>
     </div>
   </div>
   <div id="pack-overlay">

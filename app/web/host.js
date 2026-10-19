@@ -56,11 +56,9 @@ async function api(path, options) {
 async function main() {
   document.getElementById("container-label").textContent = CONTAINER;
 
-  // A minimal stand-in for the wireframe's own Experiments catalog screen,
-  // out of scope for this MVP. Without this, the only way to open a
-  // container other than the default is to hand-edit the URL's query
-  // string, so this is a precondition for using the app, not the catalog
-  // screen itself: no search, no status, just enough to open one.
+  // The toolbar's own quick-switch dropdown, kept alongside the Experiments
+  // catalog overlay below (added 2026-10-19) rather than replaced by it: this
+  // is faster once a scientist already knows which container they want.
   const experimentPicker = document.getElementById("experiment-picker");
   try {
     const experiments = await api("/api/experiments");
@@ -95,6 +93,104 @@ async function main() {
       newExperimentBtn.disabled = false;
     }
   });
+
+  // Added 2026-10-19: the Experiments catalog screen from the original
+  // six-screen wireframe, a confirmed scope addition past this MVP's
+  // original three-screen boundary (see list_experiments in server.py). The
+  // findability readout (sharing tiers) stays cut per PHASE4-SCOPE.md's
+  // 2026-10-18 decision, so this table reports nothing about sharing.
+  const browseExperimentsBtn = document.getElementById("browse-experiments-btn");
+  const experimentsOverlay = document.getElementById("experiments-overlay");
+  const experimentsBackBtn = document.getElementById("experiments-back-btn");
+  const experimentsNewBtn = document.getElementById("experiments-new-btn");
+  const experimentsStatus = document.getElementById("experiments-status");
+  const experimentsSearch = document.getElementById("experiments-search");
+  const experimentsFilterGroup = document.getElementById("experiments-filter-group");
+  const experimentsTbody = document.getElementById("experiments-tbody");
+  const experimentsEmpty = document.getElementById("experiments-empty");
+  let experimentsCatalog = [];
+  let experimentsFilter = "All";
+
+  function renderExperimentsTable() {
+    const query = experimentsSearch.value.trim().toLowerCase();
+    const rows = experimentsCatalog.filter((exp) => {
+      if (experimentsFilter !== "All" && exp.status_label !== experimentsFilter) return false;
+      if (!query) return true;
+      const haystack = `${exp.id ?? ""} ${exp.title ?? ""} ${exp.container}`.toLowerCase();
+      return haystack.includes(query);
+    });
+    experimentsTbody.innerHTML = "";
+    for (const exp of rows) {
+      const tr = document.createElement("tr");
+      tr.className = "experiment-row";
+      tr.addEventListener("click", () => gotoContainer(exp.container));
+
+      const idCell = document.createElement("td");
+      idCell.className = "experiment-id";
+      idCell.textContent = exp.id ? exp.id.slice(0, 8) : "—";
+      tr.appendChild(idCell);
+
+      const titleCell = document.createElement("td");
+      titleCell.textContent = exp.title || exp.container;
+      tr.appendChild(titleCell);
+
+      const statusCell = document.createElement("td");
+      const pill = document.createElement("span");
+      pill.className = `status-pill status-${exp.status_label.toLowerCase()}`;
+      pill.textContent = exp.status_label;
+      statusCell.appendChild(pill);
+      tr.appendChild(statusCell);
+
+      const wellsCell = document.createElement("td");
+      wellsCell.textContent = exp.wells_used ? `${exp.wells_used} wells` : "—";
+      tr.appendChild(wellsCell);
+
+      const measurementsCell = document.createElement("td");
+      measurementsCell.textContent = exp.measurements_count
+        ? `${exp.measurements_count} measurement${exp.measurements_count === 1 ? "" : "s"}`
+        : "—";
+      tr.appendChild(measurementsCell);
+
+      const figuresCell = document.createElement("td");
+      figuresCell.textContent = exp.figures_count
+        ? `${exp.figures_count} figure${exp.figures_count === 1 ? "" : "s"}`
+        : "—";
+      tr.appendChild(figuresCell);
+
+      experimentsTbody.appendChild(tr);
+    }
+    experimentsEmpty.style.display = rows.length ? "none" : "block";
+  }
+
+  async function loadExperimentsCatalog() {
+    experimentsStatus.textContent = "Loading…";
+    try {
+      experimentsCatalog = await api("/api/experiments");
+      renderExperimentsTable();
+      experimentsStatus.textContent =
+        `${experimentsCatalog.length} experiment${experimentsCatalog.length === 1 ? "" : "s"}`;
+    } catch (err) {
+      experimentsStatus.textContent = `Could not load: ${err.message}`;
+    }
+  }
+
+  browseExperimentsBtn.addEventListener("click", () => {
+    experimentsOverlay.classList.add("open");
+    loadExperimentsCatalog();
+  });
+  experimentsBackBtn.addEventListener("click", () => experimentsOverlay.classList.remove("open"));
+  experimentsSearch.addEventListener("input", renderExperimentsTable);
+  experimentsFilterGroup.addEventListener("click", (event) => {
+    const btn = event.target.closest(".filter-pill");
+    if (!btn) return;
+    experimentsFilterGroup.querySelectorAll(".filter-pill").forEach((el) => el.classList.remove("active"));
+    btn.classList.add("active");
+    experimentsFilter = btn.dataset.filter;
+    renderExperimentsTable();
+  });
+  // Reuses the toolbar's own "New experiment" flow (prompt, POST, navigate)
+  // rather than duplicating it.
+  experimentsNewBtn.addEventListener("click", () => newExperimentBtn.click());
 
   // Phase 3, chunk 1: the local MyST preview. A one-shot build, not a live
   // dev server, shown full-screen over Design rather than as a cramped
