@@ -767,6 +767,32 @@ def _cdk_version() -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def _run_cdk_script_file(script_path: Path, cwd: Path, svg_path: Path) -> dict[str, Any]:
+    """Runs one CDK script with nucleus-cdk's own interpreter and checks that
+    it produced the expected SVG. Shared by the permanent (figures/) and
+    draft (_drafts/) paths below, which differ only in where they write.
+    """
+    if not CDK_PYTHON.is_file():
+        return {
+            "ok": False,
+            "error": f"no CDK interpreter at {CDK_PYTHON}. Install nucleus-cdk into .venv-cdk first.",
+        }
+    try:
+        result = subprocess.run(
+            [str(CDK_PYTHON), str(script_path)],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=CDK_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"the script did not finish within {CDK_TIMEOUT}s"}
+    log = ((result.stdout or "") + (result.stderr or ""))[-4000:]
+    if result.returncode != 0 or not svg_path.is_file():
+        return {"ok": False, "error": "the script did not produce an SVG", "log": log}
+    return {"ok": True, "log": log}
+
+
 def run_cdk_script(
     container: str, script: str, output_name: str, caption: str, conditions_shown: list[str]
 ) -> dict[str, Any]:
@@ -779,28 +805,11 @@ def run_cdk_script(
     safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", output_name).strip("-") or "fig-untitled"
     script_path = figures_dir / f"{safe_name}.py"
     script_path.write_text(script, encoding="utf-8")
-
-    if not CDK_PYTHON.is_file():
-        return {
-            "ok": False,
-            "error": f"no CDK interpreter at {CDK_PYTHON}. Install nucleus-cdk into .venv-cdk first.",
-        }
-
-    try:
-        result = subprocess.run(
-            [str(CDK_PYTHON), str(script_path)],
-            cwd=container_dir,
-            capture_output=True,
-            text=True,
-            timeout=CDK_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"the script did not finish within {CDK_TIMEOUT}s"}
-
-    log = ((result.stdout or "") + (result.stderr or ""))[-4000:]
     svg_path = figures_dir / f"{safe_name}.svg"
-    if result.returncode != 0 or not svg_path.is_file():
-        return {"ok": False, "error": "the script did not produce an SVG", "log": log}
+
+    run_result = _run_cdk_script_file(script_path, container_dir, svg_path)
+    if not run_result["ok"]:
+        return run_result
 
     # The figure record matches MANIFEST_V0.md's own schema, as far as this
     # tool can fill it in automatically. The measurement pin is left out
@@ -831,8 +840,144 @@ def run_cdk_script(
         "output_name": safe_name,
         "svg": f"figures/{safe_name}.svg",
         "json": f"figures/{safe_name}.json",
-        "log": log,
+        "log": run_result["log"],
     }
+
+
+# Analyze screen (added 2026-10-19, a confirmed scope addition past this
+# MVP's original three-screen boundary -- the user asked directly, after
+# seeing wireframe 4, and chose the full draft/keep workflow when offered a
+# lighter alternative). A draft never touches figures/ or the manifest: it
+# always overwrites the one file under _drafts/, so there is exactly one
+# draft at a time, matching the wireframe's own "Draft figure -- Not saved
+# yet" framing. Keeping a draft (keep_draft_figure, below) promotes it to a
+# real, permanent figure through the exact same run_cdk_script path Write's
+# own "Generate figure" already uses, so a figure kept here is no different
+# from one Write generates -- both show up in Write's block panel and in
+# Pack & share's container contents.
+DRAFTS_DIRNAME = "_drafts"
+
+
+def run_cdk_draft(
+    container: str, script: str, output_name: str, caption: str, conditions_shown: list[str]
+) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    drafts_dir = container_dir / DRAFTS_DIRNAME
+    drafts_dir.mkdir(exist_ok=True)
+
+    script_path = drafts_dir / "draft.py"
+    script_path.write_text(script, encoding="utf-8")
+    svg_path = drafts_dir / "draft.svg"
+
+    run_result = _run_cdk_script_file(script_path, container_dir, svg_path)
+    if not run_result["ok"]:
+        return run_result
+
+    safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", output_name).strip("-") or "fig-untitled"
+    sidecar = {
+        "output_name": safe_name,
+        "caption": caption,
+        "conditions_shown": conditions_shown,
+        "cdk_version": _cdk_version(),
+    }
+    (drafts_dir / "draft.json").write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "ok": True,
+        "svg": f"{DRAFTS_DIRNAME}/draft.svg",
+        "py": f"{DRAFTS_DIRNAME}/draft.py",
+        "output_name": safe_name,
+        "caption": caption,
+        "log": run_result["log"],
+    }
+
+
+def get_analyze_state(container: str) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    drafts_dir = container_dir / DRAFTS_DIRNAME
+    sidecar_path = drafts_dir / "draft.json"
+    svg_path = drafts_dir / "draft.svg"
+    draft = None
+    if sidecar_path.is_file() and svg_path.is_file():
+        sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        draft = {
+            "svg": f"{DRAFTS_DIRNAME}/draft.svg",
+            "py": f"{DRAFTS_DIRNAME}/draft.py",
+            "output_name": sidecar.get("output_name"),
+            "caption": sidecar.get("caption", ""),
+            "conditions_shown": sidecar.get("conditions_shown", []),
+            "cdk_version": sidecar.get("cdk_version"),
+        }
+
+    manifest = _read_manifest(container_dir) or {}
+    kept: list[dict[str, Any]] = []
+    figures_dir = container_dir / "figures"
+    if figures_dir.is_dir():
+        for json_path in sorted(figures_dir.glob("*.json")):
+            stem = json_path.stem
+            if not (figures_dir / f"{stem}.svg").is_file():
+                continue
+            try:
+                record = json.loads(json_path.read_text(encoding="utf-8"))
+            except ValueError:
+                continue
+            kept.append({
+                "output_name": stem,
+                "figure_id": f"{manifest.get('id', '')}/{stem}",
+                "svg": f"figures/{stem}.svg",
+                "py": f"figures/{stem}.py",
+                "caption": record.get("caption", ""),
+                "conditions_shown": record.get("conditions_shown", []),
+                "cdk_version": record.get("cdk_version"),
+                "platemap": record.get("platemap", {}),
+            })
+
+    return {
+        "id": manifest.get("id"),
+        "draft": draft,
+        "kept": kept,
+        "manifest_version": manifest.get("version"),
+        "mode": manifest.get("mode"),
+    }
+
+
+def keep_draft_figure(container: str, output_name: str | None, caption: str | None) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    drafts_dir = container_dir / DRAFTS_DIRNAME
+    script_path = drafts_dir / "draft.py"
+    sidecar_path = drafts_dir / "draft.json"
+    if not script_path.is_file() or not sidecar_path.is_file():
+        raise HTTPException(400, "no draft to keep -- ask the assistant for a figure first")
+
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    final_name = output_name or sidecar.get("output_name") or "fig-untitled"
+    final_caption = caption if caption is not None else sidecar.get("caption", "")
+    safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", final_name).strip("-") or "fig-untitled"
+
+    # The draft tool always tells the assistant to save to the one fixed path
+    # _drafts/draft.svg, so keeping it means pointing that same script at its
+    # new, permanent, uniquely-named home instead -- otherwise the "kept"
+    # script would still write over the (now-deleted) draft file instead of
+    # its own figures/<name>.svg, and would no longer be rerunnable on its
+    # own from figures/.
+    draft_script = script_path.read_text(encoding="utf-8")
+    final_script = draft_script.replace(f"{DRAFTS_DIRNAME}/draft.svg", f"figures/{safe_name}.svg")
+
+    result = run_cdk_script(
+        container,
+        final_script,
+        final_name,
+        final_caption,
+        sidecar.get("conditions_shown", []),
+    )
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error", "could not keep the draft"))
+
+    # Now permanent under figures/, so the draft itself is spent.
+    for leftover in (script_path, drafts_dir / "draft.svg", sidecar_path):
+        leftover.unlink(missing_ok=True)
+
+    return result
 
 
 def _make_cdk_tool(container: str):
@@ -885,6 +1030,70 @@ async def _get_write_chat_session(container: str) -> ClaudeSDKClient:
     client = ClaudeSDKClient(options=options)
     await client.connect()
     _WRITE_CHAT_SESSIONS[container] = client
+    return client
+
+
+ANALYZE_SYSTEM_PROMPT = (
+    "You are Nucleus Bench's Analyze-screen assistant. Your only job is drafting a plot from "
+    "this experiment's platemap and measurement data with the run_cdk_draft tool, iterating on "
+    "what the scientist asks for. A draft is not saved: every call to run_cdk_draft overwrites "
+    "the one active draft, so there is always at most one. The scientist decides when to click "
+    "Keep figure to make the current draft permanent; you have no tool for that yourself. When "
+    "figures/ already has a script whose pattern fits what is being asked, read it first and "
+    "adapt it rather than starting from nothing."
+)
+
+
+def _make_cdk_draft_tool(container: str):
+    @tool(
+        "run_cdk_draft",
+        "Write a CDK analysis script and run it with nucleus-cdk's own Python interpreter to "
+        "produce a draft plot. The script should save its plot to _drafts/draft.svg. Give a "
+        "caption and the list of conditions shown; a successful run replaces whatever draft "
+        "existed before. Nothing here is saved permanently until the scientist clicks Keep "
+        "figure.",
+        {"script": str, "output_name": str, "caption": str, "conditions_shown": list},
+    )
+    async def run_cdk_draft_tool(args: dict[str, Any]) -> dict[str, Any]:
+        result = run_cdk_draft(
+            container,
+            args["script"],
+            args["output_name"],
+            args.get("caption", ""),
+            args.get("conditions_shown", []),
+        )
+        if result["ok"]:
+            text = f"Drafted {result['svg']}. Not saved -- click Keep figure to keep it."
+        else:
+            text = f"The script did not produce a usable draft.\n\n{result.get('error', '')}\n{result.get('log', '')}"
+        return {"content": [{"type": "text", "text": text}]}
+
+    return run_cdk_draft_tool
+
+
+_ANALYZE_CHAT_SESSIONS: dict[str, ClaudeSDKClient] = {}
+
+
+async def _get_analyze_chat_session(container: str) -> ClaudeSDKClient:
+    if container in _ANALYZE_CHAT_SESSIONS:
+        return _ANALYZE_CHAT_SESSIONS[container]
+
+    container_dir = _container_dir(container)
+    draft_tool = _make_cdk_draft_tool(container)
+    analyze_tools = create_sdk_mcp_server(
+        name="nucleus_bench_analyze", version="0.1.0", tools=[draft_tool]
+    )
+    options = ClaudeAgentOptions(
+        cwd=str(container_dir),
+        mcp_servers={"nucleus_bench_analyze": analyze_tools},
+        allowed_tools=["Read", "mcp__nucleus_bench_analyze__run_cdk_draft"],
+        permission_mode="dontAsk",
+        system_prompt={"type": "preset", "preset": "claude_code", "append": ANALYZE_SYSTEM_PROMPT},
+        setting_sources=[],
+    )
+    client = ClaudeSDKClient(options=options)
+    await client.connect()
+    _ANALYZE_CHAT_SESSIONS[container] = client
     return client
 
 
@@ -1109,6 +1318,12 @@ class SaveExperimentMdRequest(BaseModel):
     content: str
 
 
+class KeepFigureRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    output_name: str | None = None
+    caption: str | None = None
+
+
 @app.get("/api/platemap")
 def get_platemap(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
     return read_platemap(container)
@@ -1170,6 +1385,16 @@ def get_write(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
 @app.post("/api/write")
 def post_write(body: SaveExperimentMdRequest) -> dict[str, Any]:
     return save_experiment_md(body.container, body.content)
+
+
+@app.get("/api/analyze")
+def get_analyze(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
+    return get_analyze_state(container)
+
+
+@app.post("/api/analyze/keep")
+def post_keep_figure(body: KeepFigureRequest) -> dict[str, Any]:
+    return keep_draft_figure(body.container, body.output_name, body.caption)
 
 
 @app.websocket("/ws/chat")
@@ -1241,6 +1466,39 @@ async def write_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER
                     # panel does not track state of its own, so this just
                     # tells the frontend to re-fetch it rather than trying to
                     # carry the new block through this message too.
+                    await websocket.send_json({"type": "done"})
+    except WebSocketDisconnect:
+        pass
+
+
+@app.websocket("/ws/analyze-chat")
+async def analyze_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> None:
+    await websocket.accept()
+    try:
+        client = await _get_analyze_chat_session(container)
+    except HTTPException as exc:
+        await websocket.send_json({"type": "error", "message": exc.detail})
+        await websocket.close()
+        return
+
+    try:
+        while True:
+            user_text = await websocket.receive_text()
+            await client.query(user_text)
+            async for message in client.receive_response():
+                if isinstance(message, AssistantMessage):
+                    for block in message.content:
+                        if isinstance(block, TextBlock):
+                            await websocket.send_json({"type": "text", "text": block.text})
+                        elif isinstance(block, ToolUseBlock):
+                            await websocket.send_json(
+                                {"type": "tool_use", "name": block.name, "input": block.input}
+                            )
+                elif isinstance(message, ResultMessage):
+                    # The draft (or its absence, on a failed run) lives only
+                    # on disk under _drafts/; the frontend re-fetches
+                    # /api/analyze rather than carrying it through this
+                    # message, same as write-chat does for kept figures.
                     await websocket.send_json({"type": "done"})
     except WebSocketDisconnect:
         pass

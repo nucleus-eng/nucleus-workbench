@@ -142,20 +142,21 @@
   #apply-btn { margin-top: 8px; width: 100%; padding: 8px 12px; font-size: 13px; }
   #empty-selection { font-size: 13px; color: var(--ink-muted); }
 
-  /* ---------- Full-screen overlays (Preview, Write, Pack & share, Experiments) ---------- */
-  #preview-overlay, #write-overlay, #pack-overlay, #experiments-overlay {
+  /* ---------- Full-screen overlays (Analyze, Preview, Write, Pack & share, Experiments) ---------- */
+  #analyze-overlay, #preview-overlay, #write-overlay, #pack-overlay, #experiments-overlay {
     position: fixed; inset: 0; background: var(--surface); z-index: 10;
     display: none; flex-direction: column;
   }
-  #preview-overlay.open, #write-overlay.open, #pack-overlay.open, #experiments-overlay.open {
+  #analyze-overlay.open, #preview-overlay.open, #write-overlay.open, #pack-overlay.open,
+  #experiments-overlay.open {
     display: flex;
   }
-  #preview-toolbar, #write-toolbar, #pack-toolbar, #experiments-toolbar {
+  #analyze-toolbar, #preview-toolbar, #write-toolbar, #pack-toolbar, #experiments-toolbar {
     display: flex; align-items: center; gap: 10px; padding: 10px 16px;
     border-bottom: 1px solid var(--border); background: var(--surface-alt);
   }
   .overlay-title { font-size: 13.5px; font-weight: 650; margin-right: 4px; }
-  #preview-status, #write-status, #pack-status, #experiments-status {
+  #analyze-status, #preview-status, #write-status, #pack-status, #experiments-status {
     font-size: 12px; color: var(--ink-muted);
   }
   #preview-frame { flex: 1; border: none; width: 100%; }
@@ -225,6 +226,63 @@
     font-size: 12px;
   }
   .block-row-btn.included { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+
+  /* ---------- Analyze screen ---------- */
+  #analyze-body { flex: 1; display: grid; grid-template-columns: 280px 1fr 300px; min-height: 0; }
+  #analyze-chat-pane {
+    border-right: 1px solid var(--border); padding: 16px; display: flex; flex-direction: column;
+    gap: 8px; min-height: 0; background: var(--surface-alt);
+  }
+  #analyze-chat-log {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0;
+  }
+  #analyze-main { padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 26px; }
+  .analyze-draft-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px;
+  }
+  .analyze-draft-title { font-size: 13px; font-weight: 650; }
+  .analyze-draft-subtitle { font-size: 11px; color: var(--ink-muted); margin-left: 6px; font-weight: 500; }
+  .analyze-draft-actions { display: flex; gap: 8px; }
+  #analyze-draft-preview {
+    border: 1px solid var(--border); border-radius: var(--radius-md); min-height: 260px;
+    display: flex; align-items: center; justify-content: center; background: var(--surface-alt);
+    overflow: auto; padding: 12px;
+  }
+  #analyze-draft-preview img { max-width: 100%; }
+  #analyze-draft-preview pre {
+    width: 100%; margin: 0; font: 12px/1.5 var(--font-mono); white-space: pre-wrap; text-align: left;
+  }
+  #analyze-draft-empty { font-size: 13px; color: var(--ink-muted); text-align: center; }
+  .analyze-kept-title {
+    font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--ink-muted); margin: 0 0 10px;
+  }
+  #analyze-kept-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
+  .analyze-kept-card {
+    border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden;
+    cursor: pointer; background: var(--surface-alt);
+  }
+  .analyze-kept-card:hover { border-color: var(--border-strong); }
+  .analyze-kept-card img {
+    width: 100%; height: 100px; object-fit: contain; background: var(--surface); display: block;
+  }
+  .analyze-kept-card-label { font-size: 11px; padding: 6px 8px; color: var(--ink-secondary); }
+  #analyze-record {
+    border-left: 1px solid var(--border); padding: 16px; overflow-y: auto; background: var(--surface-alt);
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  .record-row { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+  .record-row label {
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--ink-muted);
+  }
+  .record-row .record-value { font-family: var(--font-mono); font-size: 11.5px; word-break: break-word; }
+  #analyze-caption-input {
+    font-family: inherit; font-size: 12px; resize: vertical; min-height: 48px; padding: 5px 7px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface);
+    color: inherit;
+  }
+  #analyze-record-empty { font-size: 13px; color: var(--ink-muted); }
 
   /* ---------- Design screen: checker panel ---------- */
   #checker-panel {
@@ -310,6 +368,7 @@
       </div>
       <div class="toolbar-divider"></div>
       <div id="toolbar-nav">
+        <button id="analyze-btn" class="btn">Analyze ›</button>
         <button id="write-btn" class="btn">Write ›</button>
         <button id="preview-btn" class="btn">Preview ›</button>
         <button id="pack-btn" class="btn">Pack &amp; push ›</button>
@@ -345,6 +404,51 @@
       <span id="preview-status"></span>
     </div>
     <iframe id="preview-frame"></iframe>
+  </div>
+  <div id="analyze-overlay">
+    <div id="analyze-toolbar">
+      <button id="analyze-back-btn" class="btn btn-quiet">← Back to Design</button>
+      <span class="overlay-title">Analyze</span>
+      <span id="analyze-status"></span>
+    </div>
+    <div id="analyze-body">
+      <div id="analyze-chat-pane">
+        <p class="note" style="margin:0 0 8px;">Ask for a plot from this experiment's platemap
+          and measurement data. Every request replaces the draft below &mdash; nothing is saved
+          until you click Keep figure.</p>
+        <div id="analyze-chat-log"></div>
+        <form id="analyze-chat-form" class="chat-form">
+          <input id="analyze-chat-input" class="chat-input" type="text"
+                 placeholder="Ask for a plot or a change…" autocomplete="off" />
+          <button id="analyze-chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
+        </form>
+      </div>
+      <div id="analyze-main">
+        <div>
+          <div class="analyze-draft-header">
+            <div>
+              <span class="analyze-draft-title">Draft figure</span>
+              <span class="analyze-draft-subtitle" id="analyze-draft-subtitle">Not saved yet</span>
+            </div>
+            <div class="analyze-draft-actions">
+              <button id="analyze-show-code-btn" class="btn" disabled>Show code</button>
+              <button id="analyze-keep-btn" class="btn btn-dark" disabled>Keep figure</button>
+            </div>
+          </div>
+          <div id="analyze-draft-preview">
+            <p id="analyze-draft-empty">Ask the assistant for a plot to see a draft here.</p>
+          </div>
+        </div>
+        <div>
+          <p class="analyze-kept-title">Kept figures</p>
+          <div id="analyze-kept-grid"></div>
+          <p class="note" id="analyze-kept-empty" style="margin-top:8px;">None kept yet.</p>
+        </div>
+      </div>
+      <div id="analyze-record">
+        <p id="analyze-record-empty">No draft yet. Ask the assistant for a plot.</p>
+      </div>
+    </div>
   </div>
   <div id="write-overlay">
     <div id="write-toolbar">

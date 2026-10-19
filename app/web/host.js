@@ -53,6 +53,14 @@ async function api(path, options) {
   return res.json();
 }
 
+// Paths like "figures/fig-01.svg" or "_drafts/draft.svg" that the backend
+// returns are relative to the container directory, not to this page's own
+// ./app/web/ location, so every reference to a file *inside* a container
+// needs this prefix to resolve against the repo-root static mount.
+function containerUrl(relativePath) {
+  return `/${CONTAINER}/${relativePath}`;
+}
+
 async function main() {
   document.getElementById("container-label").textContent = CONTAINER;
 
@@ -491,6 +499,242 @@ async function main() {
     writeChatInput.value =
       "Generate a figure from this experiment's platemap and measurement data.";
     writeChatForm.requestSubmit();
+  });
+
+  // Added 2026-10-19: the Analyze screen from the original six-screen
+  // wireframe, a confirmed scope addition past this MVP's original
+  // three-screen boundary (see run_cdk_draft and get_analyze_state in
+  // server.py). A draft is disposable -- every chat turn overwrites it --
+  // until "Keep figure" promotes it through the same path Write's own
+  // "Generate figure" already uses, so a kept figure shows up in both
+  // screens' block panels identically.
+  const analyzeBtn = document.getElementById("analyze-btn");
+  const analyzeOverlay = document.getElementById("analyze-overlay");
+  const analyzeBackBtn = document.getElementById("analyze-back-btn");
+  const analyzeStatus = document.getElementById("analyze-status");
+  const analyzeChatLog = document.getElementById("analyze-chat-log");
+  const analyzeChatForm = document.getElementById("analyze-chat-form");
+  const analyzeChatInput = document.getElementById("analyze-chat-input");
+  const analyzeChatSend = document.getElementById("analyze-chat-send");
+  const analyzeDraftSubtitle = document.getElementById("analyze-draft-subtitle");
+  const analyzeDraftPreview = document.getElementById("analyze-draft-preview");
+  const analyzeShowCodeBtn = document.getElementById("analyze-show-code-btn");
+  const analyzeKeepBtn = document.getElementById("analyze-keep-btn");
+  const analyzeKeptGrid = document.getElementById("analyze-kept-grid");
+  const analyzeKeptEmpty = document.getElementById("analyze-kept-empty");
+  const analyzeRecord = document.getElementById("analyze-record");
+
+  let analyzeWs = null;
+  let analyzeAssistantTurnDiv = null;
+  let analyzeExperimentId = null;
+  let analyzeManifestVersion = null;
+  let analyzeMode = null;
+  let currentDraft = null;
+  let showingDraftCode = false;
+  let draftCodeText = null;
+
+  function appendAnalyzeChatMsg(role, text) {
+    const div = document.createElement("div");
+    div.className = `chat-msg ${role}`;
+    div.textContent = text;
+    analyzeChatLog.appendChild(div);
+    analyzeChatLog.scrollTop = analyzeChatLog.scrollHeight;
+    return div;
+  }
+
+  function renderAnalyzeDraftPreview() {
+    analyzeDraftPreview.innerHTML = "";
+    if (!currentDraft) {
+      const empty = document.createElement("p");
+      empty.id = "analyze-draft-empty";
+      empty.textContent = "Ask the assistant for a plot to see a draft here.";
+      analyzeDraftPreview.appendChild(empty);
+      return;
+    }
+    if (showingDraftCode && draftCodeText != null) {
+      const pre = document.createElement("pre");
+      pre.textContent = draftCodeText;
+      analyzeDraftPreview.appendChild(pre);
+      return;
+    }
+    const img = document.createElement("img");
+    img.src = `${containerUrl(currentDraft.svg)}?t=${Date.now()}`;
+    img.alt = currentDraft.caption || "Draft figure";
+    analyzeDraftPreview.appendChild(img);
+  }
+
+  function renderAnalyzeRecord() {
+    analyzeRecord.innerHTML = "";
+    if (!currentDraft) {
+      const empty = document.createElement("p");
+      empty.id = "analyze-record-empty";
+      empty.textContent = "No draft yet. Ask the assistant for a plot.";
+      analyzeRecord.appendChild(empty);
+      return;
+    }
+    const rows = [
+      ["Figure ID", `${(analyzeExperimentId || "").slice(0, 8)}/${currentDraft.output_name}`],
+      [
+        "Platemap",
+        `v${analyzeManifestVersion ?? "?"}${analyzeMode ? ` (${analyzeMode})` : ""}`,
+      ],
+      ["CDK version", currentDraft.cdk_version || "—"],
+      ["Conditions shown", (currentDraft.conditions_shown || []).join(", ") || "—"],
+    ];
+    for (const [label, value] of rows) {
+      const row = document.createElement("div");
+      row.className = "record-row";
+      const l = document.createElement("label");
+      l.textContent = label;
+      const v = document.createElement("div");
+      v.className = "record-value";
+      v.textContent = value;
+      row.appendChild(l);
+      row.appendChild(v);
+      analyzeRecord.appendChild(row);
+    }
+    const captionRow = document.createElement("div");
+    captionRow.className = "record-row";
+    const captionLabel = document.createElement("label");
+    captionLabel.textContent = "Caption";
+    const captionInput = document.createElement("textarea");
+    captionInput.id = "analyze-caption-input";
+    captionInput.value = currentDraft.caption || "";
+    captionRow.appendChild(captionLabel);
+    captionRow.appendChild(captionInput);
+    analyzeRecord.appendChild(captionRow);
+    const note = document.createElement("p");
+    note.className = "note";
+    note.style.margin = "0";
+    note.textContent = "Drafted by the assistant. Edit the caption before keeping it.";
+    analyzeRecord.appendChild(note);
+  }
+
+  function renderAnalyzeKept(kept) {
+    analyzeKeptGrid.innerHTML = "";
+    analyzeKeptEmpty.style.display = kept.length ? "none" : "block";
+    for (const fig of kept) {
+      const card = document.createElement("div");
+      card.className = "analyze-kept-card";
+      card.title = fig.caption || fig.output_name;
+      card.addEventListener("click", () => window.open(containerUrl(fig.svg), "_blank"));
+      const img = document.createElement("img");
+      img.src = containerUrl(fig.svg);
+      img.alt = fig.caption || fig.output_name;
+      card.appendChild(img);
+      const label = document.createElement("div");
+      label.className = "analyze-kept-card-label";
+      label.textContent = fig.output_name;
+      card.appendChild(label);
+      analyzeKeptGrid.appendChild(card);
+    }
+  }
+
+  async function loadAnalyzeState() {
+    analyzeStatus.textContent = "Loading…";
+    try {
+      const state = await api(`/api/analyze?container=${encodeURIComponent(CONTAINER)}`);
+      analyzeExperimentId = state.id;
+      analyzeManifestVersion = state.manifest_version;
+      analyzeMode = state.mode;
+      currentDraft = state.draft;
+      showingDraftCode = false;
+      draftCodeText = null;
+      analyzeShowCodeBtn.disabled = !currentDraft;
+      analyzeShowCodeBtn.textContent = "Show code";
+      analyzeKeepBtn.disabled = !currentDraft;
+      analyzeDraftSubtitle.textContent = currentDraft ? "Not saved yet" : "";
+      renderAnalyzeDraftPreview();
+      renderAnalyzeRecord();
+      renderAnalyzeKept(state.kept);
+      analyzeStatus.textContent = "";
+    } catch (err) {
+      analyzeStatus.textContent = `Could not load: ${err.message}`;
+    }
+  }
+
+  function connectAnalyzeChat() {
+    if (analyzeWs) return;
+    analyzeWs = new WebSocket(
+      `${wsProtocol}//${location.host}/ws/analyze-chat?container=${encodeURIComponent(CONTAINER)}`
+    );
+    analyzeWs.addEventListener("message", (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "text") {
+        if (!analyzeAssistantTurnDiv) analyzeAssistantTurnDiv = appendAnalyzeChatMsg("assistant", "");
+        analyzeAssistantTurnDiv.textContent +=
+          (analyzeAssistantTurnDiv.textContent ? "\n" : "") + msg.text;
+      } else if (msg.type === "tool_use") {
+        appendAnalyzeChatMsg("tool_use", `using ${msg.name}`);
+      } else if (msg.type === "done") {
+        analyzeAssistantTurnDiv = null;
+        analyzeChatSend.disabled = false;
+        loadAnalyzeState();
+      } else if (msg.type === "error") {
+        appendAnalyzeChatMsg("error", msg.message);
+        analyzeChatSend.disabled = false;
+      }
+    });
+    analyzeWs.addEventListener("error", () =>
+      appendAnalyzeChatMsg("error", "Analyze chat connection failed.")
+    );
+  }
+
+  analyzeBtn.addEventListener("click", () => {
+    analyzeOverlay.classList.add("open");
+    loadAnalyzeState();
+    connectAnalyzeChat();
+  });
+  analyzeBackBtn.addEventListener("click", () => analyzeOverlay.classList.remove("open"));
+
+  analyzeChatForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = analyzeChatInput.value.trim();
+    if (!text || !analyzeWs || analyzeWs.readyState !== WebSocket.OPEN) return;
+    appendAnalyzeChatMsg("user", text);
+    analyzeChatInput.value = "";
+    analyzeChatSend.disabled = true;
+    analyzeWs.send(text);
+  });
+
+  analyzeShowCodeBtn.addEventListener("click", async () => {
+    if (!currentDraft) return;
+    if (showingDraftCode) {
+      showingDraftCode = false;
+      analyzeShowCodeBtn.textContent = "Show code";
+      renderAnalyzeDraftPreview();
+      return;
+    }
+    if (draftCodeText == null) {
+      const res = await fetch(containerUrl(currentDraft.py));
+      draftCodeText = res.ok ? await res.text() : "(could not load the script)";
+    }
+    showingDraftCode = true;
+    analyzeShowCodeBtn.textContent = "Show figure";
+    renderAnalyzeDraftPreview();
+  });
+
+  analyzeKeepBtn.addEventListener("click", async () => {
+    if (!currentDraft) return;
+    analyzeKeepBtn.disabled = true;
+    analyzeStatus.textContent = "Keeping…";
+    const captionInput = document.getElementById("analyze-caption-input");
+    try {
+      await api("/api/analyze/keep", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          container: CONTAINER,
+          output_name: currentDraft.output_name,
+          caption: captionInput ? captionInput.value : currentDraft.caption,
+        }),
+      });
+      analyzeStatus.textContent = "Kept.";
+      await loadAnalyzeState();
+    } catch (err) {
+      analyzeStatus.textContent = `Could not keep the draft: ${err.message}`;
+      analyzeKeepBtn.disabled = false;
+    }
   });
 
   const initial = await api(`/api/platemap?container=${encodeURIComponent(CONTAINER)}`);
