@@ -200,41 +200,35 @@ async function main() {
   // rather than duplicating it.
   experimentsNewBtn.addEventListener("click", () => newExperimentBtn.click());
 
-  // Phase 3, chunk 1: the local MyST preview. A one-shot build, not a live
-  // dev server, shown full-screen over Design rather than as a cramped
-  // fourth pane. "Rebuild" exists because nothing here watches the
-  // container for changes yet; the scientist asks for a fresh build.
-  const previewBtn = document.getElementById("preview-btn");
-  const previewOverlay = document.getElementById("preview-overlay");
-  const previewFrame = document.getElementById("preview-frame");
-  const previewStatus = document.getElementById("preview-status");
-  const previewBackBtn = document.getElementById("preview-back-btn");
-  const previewRebuildBtn = document.getElementById("preview-rebuild-btn");
+  // Phase 3, chunk 1's local MyST preview, folded into Write itself
+  // (2026-10-19) as a third, side-by-side pane rather than its own screen:
+  // seeing the rendered page next to the text being edited reads better
+  // than switching screens to check it. A one-shot build, not a live dev
+  // server; "Rebuild" exists because nothing here watches the container for
+  // changes yet, so the scientist asks for a fresh build after editing.
+  const writePreviewFrame = document.getElementById("write-preview-frame");
+  const writePreviewStatus = document.getElementById("write-preview-status");
+  const writePreviewRebuildBtn = document.getElementById("write-preview-rebuild-btn");
 
-  async function runPreviewBuild() {
-    previewStatus.textContent = "Building…";
-    previewRebuildBtn.disabled = true;
+  async function runWritePreviewBuild() {
+    writePreviewStatus.textContent = "Building…";
+    writePreviewRebuildBtn.disabled = true;
     try {
       const result = await api("/api/preview", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ container: CONTAINER }),
       });
-      previewFrame.src = result.url;
-      previewStatus.textContent = result.ok ? "Built." : "Built with warnings — see the app log.";
+      writePreviewFrame.src = result.url;
+      writePreviewStatus.textContent = result.ok ? "Built." : "Built with warnings — see the app log.";
     } catch (err) {
-      previewStatus.textContent = `Build failed: ${err.message}`;
+      writePreviewStatus.textContent = `Build failed: ${err.message}`;
     } finally {
-      previewRebuildBtn.disabled = false;
+      writePreviewRebuildBtn.disabled = false;
     }
   }
 
-  previewBtn.addEventListener("click", () => {
-    previewOverlay.classList.add("open");
-    runPreviewBuild();
-  });
-  previewBackBtn.addEventListener("click", () => previewOverlay.classList.remove("open"));
-  previewRebuildBtn.addEventListener("click", runPreviewBuild);
+  writePreviewRebuildBtn.addEventListener("click", runWritePreviewBuild);
 
   // Phase 4, chunks 1-3: the completeness and container-contents panel from
   // the wireframe's "Pack & share" screen, plus "Pack" and "Push". Push goes
@@ -404,6 +398,7 @@ async function main() {
     writeOverlay.classList.add("open");
     loadWriteState();
     connectWriteChat();
+    runWritePreviewBuild();
   });
   writeBackBtn.addEventListener("click", () => writeOverlay.classList.remove("open"));
   writeSaveBtn.addEventListener("click", async () => {
