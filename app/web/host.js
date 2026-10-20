@@ -160,8 +160,8 @@ async function main() {
       const count = experimentsCatalog.filter((e) => e.projects?.includes(project.name)).length;
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `lib-item${experimentsLibrary === project.name ? " active" : ""}`;
-      btn.dataset.library = project.name;
+      btn.className = "lib-item";
+      btn.title = `Open ${project.name}`;
       const dot = document.createElement("span");
       dot.className = "lib-dot";
       dot.style.background = project.color;
@@ -171,11 +171,7 @@ async function main() {
       countEl.className = "lib-count";
       countEl.textContent = count;
       btn.appendChild(countEl);
-      btn.addEventListener("click", () => {
-        experimentsLibrary = project.name;
-        renderProjectSidebar();
-        renderExperimentsTable();
-      });
+      btn.addEventListener("click", () => openProjectHome(project.name));
       experimentsProjectList.appendChild(btn);
     }
   }
@@ -229,8 +225,6 @@ async function main() {
     const rows = experimentsCatalog.filter((exp) => {
       if (experimentsFilter !== "All" && exp.status_label !== experimentsFilter) return false;
       if (experimentsLibrary === "unassigned" && exp.projects?.length) return false;
-      if (experimentsLibrary !== "all" && experimentsLibrary !== "unassigned"
-          && !exp.projects?.includes(experimentsLibrary)) return false;
       if (!query) return true;
       const haystack =
         `${exp.id ?? ""} ${exp.title ?? ""} ${exp.container} ${(exp.projects ?? []).join(" ")}`.toLowerCase();
@@ -321,6 +315,7 @@ async function main() {
 
   browseExperimentsBtn.addEventListener("click", () => {
     showScreen("experiments");
+    closeProjectHome();
     loadExperimentsCatalog();
   });
   experimentsSearch.addEventListener("input", renderExperimentsTable);
@@ -334,6 +329,7 @@ async function main() {
   });
   document.querySelector('.lib-item[data-library="all"]').addEventListener("click", () => {
     experimentsLibrary = "all";
+    closeProjectHome();
     document.querySelectorAll(".experiments-sidebar-section .lib-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.library === "all");
     });
@@ -341,6 +337,7 @@ async function main() {
   });
   document.querySelector('.lib-item[data-library="unassigned"]').addEventListener("click", () => {
     experimentsLibrary = "unassigned";
+    closeProjectHome();
     document.querySelectorAll(".experiments-sidebar-section .lib-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.library === "unassigned");
     });
@@ -372,6 +369,274 @@ async function main() {
     if (!projectTagPopover.classList.contains("open")) return;
     if (projectTagPopover.contains(event.target)) return;
     closeProjectTagPopover();
+  });
+
+  // Project home (wireframe "1c", added 2026-10-19): a project's own page,
+  // reached from a sidebar project rather than being a primary nav screen
+  // of its own. Working conclusions cite an experiment by ID, not by a
+  // plain description -- "orienting this around building a graph" per the
+  // user's own framing, the same way a figure record cites its platemap by
+  // hash rather than a plain description. Literature and pinned schematics
+  // are that wireframe's own "longer vision" items and stay out of this
+  // first pass.
+  const experimentsBody = document.getElementById("experiments-body");
+  const projectHomeView = document.getElementById("project-home-view");
+  const projectHomeBackLink = document.getElementById("project-home-back-link");
+  const projectHomeCrumb = document.getElementById("project-home-crumb");
+  const projectHomeTitle = document.getElementById("project-home-title");
+  const projectHomeMeta = document.getElementById("project-home-meta");
+  const projectHomeNewExperimentBtn = document.getElementById("project-home-new-experiment-btn");
+  const projectHomeExperimentsList = document.getElementById("project-home-experiments-list");
+  const projectHomeAddSelect = document.getElementById("project-home-add-select");
+  const projectHomeAddBtn = document.getElementById("project-home-add-btn");
+  const projectNotesView = document.getElementById("project-notes-view");
+  const projectNotesGoal = document.getElementById("project-notes-goal");
+  const projectNotesConclusions = document.getElementById("project-notes-conclusions");
+  const projectNotesEdit = document.getElementById("project-notes-edit");
+  const projectNotesEditBtn = document.getElementById("project-notes-edit-btn");
+  const projectNotesGoalInput = document.getElementById("project-notes-goal-input");
+  const projectNotesConclusionsEditor = document.getElementById("project-notes-conclusions-editor");
+  const projectNotesAddConclusionBtn = document.getElementById("project-notes-add-conclusion-btn");
+  const projectNotesSaveBtn = document.getElementById("project-notes-save-btn");
+  const projectNotesCancelBtn = document.getElementById("project-notes-cancel-btn");
+
+  let currentProject = null; // the full /api/project response, while its home is open
+
+  function openProjectHome(name) {
+    experimentsBody.style.display = "none";
+    projectHomeView.style.display = "block";
+    experimentsStatus.textContent = "";
+    loadProjectHome(name);
+  }
+
+  function closeProjectHome() {
+    currentProject = null;
+    projectHomeView.style.display = "none";
+    experimentsBody.style.display = "flex";
+  }
+
+  function renderProjectHomeExperiments() {
+    projectHomeExperimentsList.innerHTML = "";
+    if (!currentProject.experiments.length) {
+      const empty = document.createElement("p");
+      empty.className = "project-home-empty";
+      empty.textContent = "No experiments yet. Add an existing one, or create a new one.";
+      projectHomeExperimentsList.appendChild(empty);
+    }
+    for (const exp of currentProject.experiments) {
+      const row = document.createElement("div");
+      row.className = "project-home-exp-row";
+
+      const left = document.createElement("div");
+      const link = document.createElement("div");
+      link.className = "project-home-exp-link";
+      link.textContent = exp.title || exp.container;
+      link.addEventListener("click", () => gotoContainer(exp.container));
+      left.appendChild(link);
+      const idEl = document.createElement("div");
+      idEl.className = "project-home-exp-id";
+      idEl.textContent = exp.id ? exp.id.slice(0, 8) : "—";
+      left.appendChild(idEl);
+      row.appendChild(left);
+
+      const right = document.createElement("div");
+      right.className = "project-home-exp-tags";
+      for (const otherName of exp.projects ?? []) {
+        if (otherName === currentProject.name) continue;
+        const pill = document.createElement("span");
+        pill.className = "also-in-pill";
+        pill.textContent = `Also in ${otherName}`;
+        right.appendChild(pill);
+      }
+      const statusPill = document.createElement("span");
+      statusPill.className = `status-pill status-${exp.status_label.toLowerCase()}`;
+      statusPill.textContent = exp.status_label;
+      right.appendChild(statusPill);
+      row.appendChild(right);
+
+      projectHomeExperimentsList.appendChild(row);
+    }
+
+    // "Add existing experiment" only offers experiments not already here.
+    const memberContainers = new Set(currentProject.experiments.map((e) => e.container));
+    projectHomeAddSelect.innerHTML = "";
+    const candidates = experimentsCatalog.filter((e) => !memberContainers.has(e.container));
+    if (!candidates.length) {
+      const option = document.createElement("option");
+      option.textContent = "No other experiments";
+      option.disabled = true;
+      projectHomeAddSelect.appendChild(option);
+      projectHomeAddBtn.disabled = true;
+    } else {
+      for (const exp of candidates) {
+        const option = document.createElement("option");
+        option.value = exp.container;
+        option.textContent = exp.title || exp.container;
+        projectHomeAddSelect.appendChild(option);
+      }
+      projectHomeAddBtn.disabled = false;
+    }
+  }
+
+  function renderProjectNotesView() {
+    projectNotesGoal.textContent = currentProject.goal || "No goal set yet.";
+    projectNotesConclusions.innerHTML = "";
+    if (!currentProject.conclusions.length) {
+      const li = document.createElement("li");
+      li.textContent = "No working conclusions yet.";
+      li.style.listStyle = "none";
+      li.style.marginLeft = "-18px";
+      projectNotesConclusions.appendChild(li);
+    }
+    for (const conclusion of currentProject.conclusions) {
+      const li = document.createElement("li");
+      li.textContent = conclusion.text;
+      const exp = currentProject.experiments.find((e) => e.id === conclusion.experiment_id);
+      if (exp) {
+        const cite = document.createElement("span");
+        cite.className = "conclusion-cite";
+        const link = document.createElement("a");
+        link.textContent = `— ${exp.title || exp.container}`;
+        link.addEventListener("click", () => gotoContainer(exp.container));
+        cite.appendChild(link);
+        li.appendChild(cite);
+      }
+      projectNotesConclusions.appendChild(li);
+    }
+  }
+
+  function addConclusionEditorRow(conclusion) {
+    const row = document.createElement("div");
+    row.className = "conclusion-editor-row";
+    const textarea = document.createElement("textarea");
+    textarea.value = conclusion?.text ?? "";
+    textarea.placeholder = "A conclusion from one experiment, or an open question to test next.";
+    row.appendChild(textarea);
+    const select = document.createElement("select");
+    const noneOption = document.createElement("option");
+    noneOption.value = "";
+    noneOption.textContent = "No citation";
+    select.appendChild(noneOption);
+    for (const exp of currentProject.experiments) {
+      const option = document.createElement("option");
+      option.value = exp.id;
+      option.textContent = exp.title || exp.container;
+      if (exp.id === conclusion?.experiment_id) option.selected = true;
+      select.appendChild(option);
+    }
+    row.appendChild(select);
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "btn btn-sm btn-quiet";
+    removeBtn.textContent = "✕";
+    removeBtn.addEventListener("click", () => row.remove());
+    row.appendChild(removeBtn);
+    row.dataset.conclusionId = conclusion?.id ?? "";
+    projectNotesConclusionsEditor.appendChild(row);
+  }
+
+  function enterProjectNotesEditMode() {
+    projectNotesGoalInput.value = currentProject.goal || "";
+    projectNotesConclusionsEditor.innerHTML = "";
+    for (const conclusion of currentProject.conclusions) addConclusionEditorRow(conclusion);
+    projectNotesView.style.display = "none";
+    projectNotesEdit.style.display = "block";
+  }
+
+  function exitProjectNotesEditMode() {
+    projectNotesView.style.display = "block";
+    projectNotesEdit.style.display = "none";
+  }
+
+  async function loadProjectHome(name) {
+    try {
+      currentProject = await api(`/api/project?name=${encodeURIComponent(name)}`);
+      projectHomeTitle.textContent = currentProject.name;
+      projectHomeCrumb.textContent = currentProject.name;
+      const extra = currentProject.experiments.filter(
+        (e) => (e.projects ?? []).some((p) => p !== currentProject.name)
+      ).length;
+      projectHomeMeta.textContent = `${currentProject.experiments.length} experiment` +
+        `${currentProject.experiments.length === 1 ? "" : "s"}` +
+        (extra ? ` · ${extra} also in another project` : "");
+      renderProjectHomeExperiments();
+      exitProjectNotesEditMode();
+      renderProjectNotesView();
+    } catch (err) {
+      projectHomeMeta.textContent = `Could not load: ${err.message}`;
+    }
+  }
+
+  projectHomeBackLink.addEventListener("click", () => {
+    closeProjectHome();
+    loadExperimentsCatalog();
+  });
+
+  projectHomeNewExperimentBtn.addEventListener("click", async () => {
+    const title = prompt("Experiment title:");
+    if (!title) return;
+    try {
+      const created = await api("/api/experiments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      });
+      await api("/api/experiments/tag", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: created.container, projects: [currentProject.name] }),
+      });
+      gotoContainer(created.container);
+    } catch (err) {
+      alert(`Could not create experiment: ${err.message}`);
+    }
+  });
+
+  projectHomeAddBtn.addEventListener("click", async () => {
+    const container = projectHomeAddSelect.value;
+    if (!container) return;
+    const exp = experimentsCatalog.find((e) => e.container === container);
+    const projects = [...new Set([...(exp?.projects ?? []), currentProject.name])];
+    try {
+      await api("/api/experiments/tag", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container, projects }),
+      });
+      experimentsCatalog = await api("/api/experiments");
+      await loadProjectHome(currentProject.name);
+    } catch (err) {
+      alert(`Could not add that experiment: ${err.message}`);
+    }
+  });
+
+  projectNotesEditBtn.addEventListener("click", enterProjectNotesEditMode);
+  projectNotesCancelBtn.addEventListener("click", exitProjectNotesEditMode);
+  projectNotesAddConclusionBtn.addEventListener("click", () => addConclusionEditorRow(null));
+  projectNotesSaveBtn.addEventListener("click", async () => {
+    const conclusions = [...projectNotesConclusionsEditor.querySelectorAll(".conclusion-editor-row")]
+      .map((row) => ({
+        id: row.dataset.conclusionId || undefined,
+        text: row.querySelector("textarea").value.trim(),
+        experiment_id: row.querySelector("select").value || null,
+      }))
+      .filter((c) => c.text);
+    projectNotesSaveBtn.disabled = true;
+    try {
+      const updated = await api("/api/project/notes", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: currentProject.name, goal: projectNotesGoalInput.value, conclusions }),
+      });
+      currentProject.goal = updated.goal;
+      currentProject.conclusions = updated.conclusions;
+      exitProjectNotesEditMode();
+      renderProjectNotesView();
+    } catch (err) {
+      alert(`Could not save notes: ${err.message}`);
+    } finally {
+      projectNotesSaveBtn.disabled = false;
+    }
   });
 
   // Phase 3, chunk 1's local MyST preview, folded into Write itself

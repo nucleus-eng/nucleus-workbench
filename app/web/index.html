@@ -214,6 +214,69 @@
   .project-tag-option:hover { background: var(--surface-hover); }
   .project-tag-option input { margin: 0; }
   #project-tag-popover-empty { font-size: 12px; color: var(--ink-muted); padding: 4px; }
+
+  /* ---------- Project home ---------- */
+  #project-home-view { flex: 1; overflow-y: auto; padding: 24px 32px; max-width: 1200px; }
+  .breadcrumb { font-size: 12px; color: var(--ink-muted); margin: 0 0 10px; }
+  .breadcrumb a { color: var(--ink-muted); cursor: pointer; }
+  .breadcrumb a:hover { text-decoration: underline; color: var(--ink); }
+  .project-home-header {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 22px;
+  }
+  .project-home-meta { font-size: 12px; color: var(--ink-muted); margin: 4px 0 0; }
+  .project-home-card {
+    border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 20px;
+    margin-bottom: 20px; background: var(--surface-alt);
+  }
+  .project-home-card-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px;
+  }
+  .project-home-card-header h2 { margin: 0; }
+  .project-home-exp-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 10px 0; border-bottom: 1px solid var(--border);
+  }
+  .project-home-exp-row:last-child { border-bottom: none; }
+  .project-home-exp-link { font-size: 13px; font-weight: 600; color: var(--accent); cursor: pointer; }
+  .project-home-exp-link:hover { text-decoration: underline; }
+  .project-home-exp-id { font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono); }
+  .project-home-exp-tags { display: flex; align-items: center; gap: 8px; flex: none; }
+  .also-in-pill {
+    font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: 10px;
+    background: var(--border); color: var(--ink-secondary);
+  }
+  .project-home-empty { font-size: 13px; color: var(--ink-muted); }
+  #project-home-add-row { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
+  #project-home-add-select {
+    max-width: 280px; font: inherit; font-size: 12px; padding: 6px 8px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface); color: inherit;
+  }
+  .project-notes-label {
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--ink-muted); margin: 14px 0 4px;
+  }
+  .project-notes-label:first-child { margin-top: 0; }
+  #project-notes-goal { font-size: 13px; line-height: 1.5; margin: 0; }
+  #project-notes-conclusions { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+  .conclusion-cite { font-size: 11px; color: var(--ink-muted); margin-left: 4px; }
+  .conclusion-cite a { color: var(--accent); cursor: pointer; }
+  #project-notes-goal-input {
+    width: 100%; font: inherit; font-size: 13px; padding: 7px 9px; min-height: 60px; resize: vertical;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface);
+    color: inherit;
+  }
+  .conclusion-editor-row { display: flex; gap: 8px; align-items: flex-start; margin-bottom: 8px; }
+  .conclusion-editor-row textarea {
+    flex: 1; font: inherit; font-size: 13px; padding: 6px 8px; min-height: 36px; resize: vertical;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface);
+    color: inherit;
+  }
+  .conclusion-editor-row select {
+    font: inherit; font-size: 12px; padding: 6px 8px; border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm); background: var(--surface); color: inherit; max-width: 170px;
+  }
+  .project-notes-edit-actions { display: flex; gap: 8px; margin-top: 10px; }
   .experiments-controls {
     display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap;
   }
@@ -596,6 +659,51 @@
             <tbody id="experiments-tbody"></tbody>
           </table>
           <p class="note" id="experiments-empty" style="display:none;">No experiments match.</p>
+        </div>
+      </div>
+      <div id="project-home-view" style="display:none;">
+        <p class="breadcrumb"><a id="project-home-back-link">Experiments</a> / Projects /
+          <span id="project-home-crumb"></span></p>
+        <div class="project-home-header">
+          <div>
+            <h1 id="project-home-title"></h1>
+            <p class="project-home-meta" id="project-home-meta"></p>
+          </div>
+          <button id="project-home-new-experiment-btn" class="btn btn-primary">New experiment in this project</button>
+        </div>
+        <div class="project-home-card">
+          <div class="project-home-card-header">
+            <h2>Experiments</h2>
+          </div>
+          <div id="project-home-experiments-list"></div>
+          <div id="project-home-add-row">
+            <select id="project-home-add-select"></select>
+            <button id="project-home-add-btn" class="btn btn-sm" type="button">Add existing experiment</button>
+          </div>
+        </div>
+        <div class="project-home-card">
+          <div class="project-home-card-header">
+            <h2>Project notes</h2>
+            <button id="project-notes-edit-btn" class="btn btn-sm" type="button">Edit note</button>
+          </div>
+          <div id="project-notes-view">
+            <p class="project-notes-label">Goal</p>
+            <p id="project-notes-goal"></p>
+            <p class="project-notes-label">Working conclusions</p>
+            <ul id="project-notes-conclusions"></ul>
+          </div>
+          <div id="project-notes-edit" style="display:none;">
+            <p class="project-notes-label">Goal</p>
+            <textarea id="project-notes-goal-input"
+                      placeholder="What this project is trying to learn, in two or three sentences."></textarea>
+            <p class="project-notes-label">Working conclusions</p>
+            <div id="project-notes-conclusions-editor"></div>
+            <button id="project-notes-add-conclusion-btn" class="btn btn-sm" type="button">+ Add conclusion</button>
+            <div class="project-notes-edit-actions">
+              <button id="project-notes-save-btn" class="btn btn-primary" type="button">Save</button>
+              <button id="project-notes-cancel-btn" class="btn btn-quiet" type="button">Cancel</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

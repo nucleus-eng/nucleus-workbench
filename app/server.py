@@ -438,8 +438,58 @@ def create_project(name: str) -> dict[str, Any]:
         if project["name"] == name:
             return project
     color = PROJECT_COLOR_PALETTE[len(projects) % len(PROJECT_COLOR_PALETTE)]
-    project = {"name": name, "color": color}
+    project = {"name": name, "color": color, "goal": "", "conclusions": []}
     projects.append(project)
+    _write_projects(projects)
+    return project
+
+
+def _find_project(projects: list[dict[str, Any]], name: str) -> dict[str, Any]:
+    for project in projects:
+        if project["name"] == name:
+            return project
+    raise HTTPException(404, f"no such project: {name}")
+
+
+def get_project(name: str) -> dict[str, Any]:
+    """The project-home page (wireframe '1c', added 2026-10-19): a project's
+    own notes live here, structured as ID-linked claims rather than prose --
+    "orienting this around building a graph", per the user's own framing --
+    so a working conclusion always cites the experiment it came from, the
+    same way a figure record cites its platemap by hash rather than by a
+    plain description. Literature and pinned schematics are that wireframe's
+    own "longer vision" items and stay out of this first pass.
+    """
+    projects = _read_projects()
+    project = _find_project(projects, name)
+    experiments = [exp for exp in list_experiments() if name in exp.get("projects", [])]
+    return {**project, "experiments": experiments}
+
+
+def update_project_notes(name: str, goal: str, conclusions: list[dict[str, Any]]) -> dict[str, Any]:
+    projects = _read_projects()
+    project = _find_project(projects, name)
+    member_ids = {
+        exp["id"] for exp in list_experiments() if name in exp.get("projects", []) and exp.get("id")
+    }
+    cleaned: list[dict[str, Any]] = []
+    for conclusion in conclusions:
+        text = (conclusion.get("text") or "").strip()
+        if not text:
+            continue
+        experiment_id = conclusion.get("experiment_id") or None
+        # A conclusion may only cite an experiment that is actually in this
+        # project -- otherwise the "graph" could point at membership the
+        # reader can't see from this page.
+        if experiment_id not in member_ids:
+            experiment_id = None
+        cleaned.append({
+            "id": conclusion.get("id") or str(uuid.uuid4()),
+            "text": text,
+            "experiment_id": experiment_id,
+        })
+    project["goal"] = goal.strip()
+    project["conclusions"] = cleaned
     _write_projects(projects)
     return project
 
@@ -1397,6 +1447,18 @@ class TagExperimentRequest(BaseModel):
     projects: list[str]
 
 
+class ConclusionIn(BaseModel):
+    id: str | None = None
+    text: str
+    experiment_id: str | None = None
+
+
+class UpdateProjectNotesRequest(BaseModel):
+    name: str
+    goal: str = ""
+    conclusions: list[ConclusionIn] = []
+
+
 @app.get("/api/platemap")
 def get_platemap(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
     return read_platemap(container)
@@ -1458,6 +1520,16 @@ def post_create_project(body: CreateProjectRequest) -> dict[str, Any]:
 @app.post("/api/experiments/tag")
 def post_tag_experiment(body: TagExperimentRequest) -> dict[str, Any]:
     return tag_experiment(body.container, body.projects)
+
+
+@app.get("/api/project")
+def get_project_endpoint(name: str) -> dict[str, Any]:
+    return get_project(name)
+
+
+@app.post("/api/project/notes")
+def post_project_notes(body: UpdateProjectNotesRequest) -> dict[str, Any]:
+    return update_project_notes(body.name, body.goal, [c.model_dump() for c in body.conclusions])
 
 
 @app.post("/api/preview")
