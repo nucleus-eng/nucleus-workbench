@@ -169,7 +169,43 @@
   }
 
   /* ---------- Experiments catalog screen ---------- */
-  #experiments-body { flex: 1; overflow-y: auto; padding: 20px 28px; max-width: 1100px; }
+  #experiments-body { flex: 1; display: flex; min-height: 0; }
+  #experiments-sidebar {
+    width: 200px; flex: none; border-right: 1px solid var(--border); padding: 20px 16px;
+    overflow-y: auto; background: var(--surface-alt);
+  }
+  .experiments-sidebar-section { margin-bottom: 24px; }
+  .lib-item {
+    display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
+    padding: 6px 8px; border: none; border-radius: var(--radius-sm); background: transparent;
+    color: var(--ink-secondary); font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .lib-item:not(.active):hover { background: var(--surface-hover); }
+  .lib-item.active { background: var(--ink); color: var(--surface); font-weight: 600; }
+  .lib-item .lib-dot {
+    width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--ink-muted);
+  }
+  .lib-item .lib-count { margin-left: auto; font-size: 11px; opacity: 0.75; }
+  #experiments-new-project-btn { width: 100%; margin-top: 4px; border-style: dashed; }
+  #experiments-main { flex: 1; overflow-y: auto; padding: 20px 28px; min-width: 0; }
+  .projects-cell { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .project-pill {
+    display: inline-flex; align-items: center; font-size: 10px; font-weight: 600;
+    padding: 2px 8px; border-radius: 10px; white-space: nowrap;
+  }
+  #project-tag-popover {
+    position: fixed; z-index: 30; background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius-md); box-shadow: var(--shadow-md); padding: 10px;
+    min-width: 190px; display: none; flex-direction: column; gap: 2px;
+  }
+  #project-tag-popover.open { display: flex; }
+  .project-tag-option {
+    display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 5px 4px;
+    border-radius: var(--radius-sm); cursor: pointer;
+  }
+  .project-tag-option:hover { background: var(--surface-hover); }
+  .project-tag-option input { margin: 0; }
+  #project-tag-popover-empty { font-size: 12px; color: var(--ink-muted); padding: 4px; }
   .experiments-controls {
     display: flex; align-items: center; gap: 12px; margin-bottom: 16px; flex-wrap: wrap;
   }
@@ -505,31 +541,52 @@
         <span id="experiments-status"></span>
       </div>
       <div id="experiments-body">
-        <div class="experiments-controls">
-          <input id="experiments-search" class="experiments-search" type="text"
-                 placeholder="Search by ID, title, or container…" autocomplete="off" />
-          <div class="filter-group" id="experiments-filter-group">
-            <button class="filter-pill active" data-filter="All" type="button">All</button>
-            <button class="filter-pill" data-filter="Planned" type="button">Planned</button>
-            <button class="filter-pill" data-filter="Built" type="button">Built</button>
-            <button class="filter-pill" data-filter="Measured" type="button">Measured</button>
-            <button class="filter-pill" data-filter="Packed" type="button">Packed</button>
+        <div id="experiments-sidebar">
+          <div class="experiments-sidebar-section">
+            <h2>Library</h2>
+            <button class="lib-item active" data-library="all" type="button">
+              <span class="lib-dot"></span> All experiments
+              <span class="lib-count" id="lib-count-all"></span>
+            </button>
+            <button class="lib-item" data-library="unassigned" type="button">
+              <span class="lib-dot"></span> Unassigned
+              <span class="lib-count" id="lib-count-unassigned"></span>
+            </button>
+          </div>
+          <div class="experiments-sidebar-section">
+            <h2>Projects</h2>
+            <div id="experiments-project-list"></div>
+            <button id="experiments-new-project-btn" class="btn btn-sm" type="button">New project</button>
           </div>
         </div>
-        <table id="experiments-table">
-          <thead>
-            <tr>
-              <th>ID</th>
-              <th>Experiment</th>
-              <th>Status</th>
-              <th>Wells</th>
-              <th>Measurements</th>
-              <th>Figures</th>
-            </tr>
-          </thead>
-          <tbody id="experiments-tbody"></tbody>
-        </table>
-        <p class="note" id="experiments-empty" style="display:none;">No experiments match.</p>
+        <div id="experiments-main">
+          <div class="experiments-controls">
+            <input id="experiments-search" class="experiments-search" type="text"
+                   placeholder="Search by ID, title, project, or container…" autocomplete="off" />
+            <div class="filter-group" id="experiments-filter-group">
+              <button class="filter-pill active" data-filter="All" type="button">All</button>
+              <button class="filter-pill" data-filter="Planned" type="button">Planned</button>
+              <button class="filter-pill" data-filter="Built" type="button">Built</button>
+              <button class="filter-pill" data-filter="Measured" type="button">Measured</button>
+              <button class="filter-pill" data-filter="Packed" type="button">Packed</button>
+            </div>
+          </div>
+          <table id="experiments-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Experiment</th>
+                <th>Status</th>
+                <th>Projects</th>
+                <th>Wells</th>
+                <th>Measurements</th>
+                <th>Figures</th>
+              </tr>
+            </thead>
+            <tbody id="experiments-tbody"></tbody>
+          </table>
+          <p class="note" id="experiments-empty" style="display:none;">No experiments match.</p>
+        </div>
       </div>
     </div>
     <div id="pack-screen" class="screen">
@@ -550,6 +607,10 @@
         </div>
       </div>
     </div>
+  </div>
+  <div id="project-tag-popover">
+    <div id="project-tag-list"></div>
+    <p id="project-tag-popover-empty" style="display:none;">No projects yet.</p>
   </div>
   <div id="measurement-overlay">
     <div id="measurement-panel">

@@ -131,15 +131,109 @@ async function main() {
   const experimentsFilterGroup = document.getElementById("experiments-filter-group");
   const experimentsTbody = document.getElementById("experiments-tbody");
   const experimentsEmpty = document.getElementById("experiments-empty");
+  const experimentsProjectList = document.getElementById("experiments-project-list");
+  const experimentsNewProjectBtn = document.getElementById("experiments-new-project-btn");
+  const libCountAll = document.getElementById("lib-count-all");
+  const libCountUnassigned = document.getElementById("lib-count-unassigned");
   let experimentsCatalog = [];
+  let projectsRegistry = [];
   let experimentsFilter = "All";
+  let experimentsLibrary = "all";
+
+  // Added 2026-10-19, from a wireframe the user supplied directly (not one
+  // of the original six): grouping experiments into projects. Membership is
+  // a plain list of project names on each experiment's own manifest, per
+  // that wireframe's own caption ("a tag on the experiment, not a copy"),
+  // matching this project's existing decision that projects are links and
+  // queries, not bigger files. The projects registry (name + color) is
+  // separate, repo-wide state read from /api/projects.
+  function projectByName(name) {
+    return projectsRegistry.find((p) => p.name === name);
+  }
+
+  function renderProjectSidebar() {
+    libCountAll.textContent = experimentsCatalog.length;
+    libCountUnassigned.textContent = experimentsCatalog.filter((e) => !e.projects?.length).length;
+
+    experimentsProjectList.innerHTML = "";
+    for (const project of projectsRegistry) {
+      const count = experimentsCatalog.filter((e) => e.projects?.includes(project.name)).length;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `lib-item${experimentsLibrary === project.name ? " active" : ""}`;
+      btn.dataset.library = project.name;
+      const dot = document.createElement("span");
+      dot.className = "lib-dot";
+      dot.style.background = project.color;
+      btn.appendChild(dot);
+      btn.append(` ${project.name} `);
+      const countEl = document.createElement("span");
+      countEl.className = "lib-count";
+      countEl.textContent = count;
+      btn.appendChild(countEl);
+      btn.addEventListener("click", () => {
+        experimentsLibrary = project.name;
+        renderProjectSidebar();
+        renderExperimentsTable();
+      });
+      experimentsProjectList.appendChild(btn);
+    }
+  }
+
+  function closeProjectTagPopover() {
+    projectTagPopover.classList.remove("open");
+  }
+
+  function openProjectTagPopover(anchorEl, exp) {
+    projectTagList.innerHTML = "";
+    projectTagPopoverEmpty.style.display = projectsRegistry.length ? "none" : "block";
+    for (const project of projectsRegistry) {
+      const label = document.createElement("label");
+      label.className = "project-tag-option";
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = (exp.projects ?? []).includes(project.name);
+      checkbox.addEventListener("change", async () => {
+        const current = new Set(exp.projects ?? []);
+        if (checkbox.checked) current.add(project.name);
+        else current.delete(project.name);
+        exp.projects = [...current];
+        try {
+          await api("/api/experiments/tag", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ container: exp.container, projects: exp.projects }),
+          });
+          renderProjectSidebar();
+          renderExperimentsTable();
+        } catch (err) {
+          alert(`Could not update projects: ${err.message}`);
+        }
+      });
+      label.appendChild(checkbox);
+      const dot = document.createElement("span");
+      dot.className = "lib-dot";
+      dot.style.background = project.color;
+      label.appendChild(dot);
+      label.append(project.name);
+      projectTagList.appendChild(label);
+    }
+    const rect = anchorEl.getBoundingClientRect();
+    projectTagPopover.style.top = `${rect.bottom + 4}px`;
+    projectTagPopover.style.left = `${rect.left}px`;
+    projectTagPopover.classList.add("open");
+  }
 
   function renderExperimentsTable() {
     const query = experimentsSearch.value.trim().toLowerCase();
     const rows = experimentsCatalog.filter((exp) => {
       if (experimentsFilter !== "All" && exp.status_label !== experimentsFilter) return false;
+      if (experimentsLibrary === "unassigned" && exp.projects?.length) return false;
+      if (experimentsLibrary !== "all" && experimentsLibrary !== "unassigned"
+          && !exp.projects?.includes(experimentsLibrary)) return false;
       if (!query) return true;
-      const haystack = `${exp.id ?? ""} ${exp.title ?? ""} ${exp.container}`.toLowerCase();
+      const haystack =
+        `${exp.id ?? ""} ${exp.title ?? ""} ${exp.container} ${(exp.projects ?? []).join(" ")}`.toLowerCase();
       return haystack.includes(query);
     });
     experimentsTbody.innerHTML = "";
@@ -163,6 +257,30 @@ async function main() {
       pill.textContent = exp.status_label;
       statusCell.appendChild(pill);
       tr.appendChild(statusCell);
+
+      const projectsCell = document.createElement("td");
+      const projectsWrap = document.createElement("div");
+      projectsWrap.className = "projects-cell";
+      for (const name of exp.projects ?? []) {
+        const project = projectByName(name);
+        const tag = document.createElement("span");
+        tag.className = "project-pill";
+        tag.textContent = name;
+        tag.style.background = `${(project?.color ?? "#888888")}26`;
+        tag.style.color = project?.color ?? "inherit";
+        projectsWrap.appendChild(tag);
+      }
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-sm";
+      editBtn.textContent = exp.projects?.length ? "Edit" : "Add";
+      editBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openProjectTagPopover(editBtn, exp);
+      });
+      projectsWrap.appendChild(editBtn);
+      projectsCell.appendChild(projectsWrap);
+      tr.appendChild(projectsCell);
 
       const wellsCell = document.createElement("td");
       wellsCell.textContent = exp.wells_used ? `${exp.wells_used} wells` : "—";
@@ -188,7 +306,11 @@ async function main() {
   async function loadExperimentsCatalog() {
     experimentsStatus.textContent = "Loading…";
     try {
-      experimentsCatalog = await api("/api/experiments");
+      [experimentsCatalog, projectsRegistry] = await Promise.all([
+        api("/api/experiments"),
+        api("/api/projects"),
+      ]);
+      renderProjectSidebar();
       renderExperimentsTable();
       experimentsStatus.textContent =
         `${experimentsCatalog.length} experiment${experimentsCatalog.length === 1 ? "" : "s"}`;
@@ -209,6 +331,47 @@ async function main() {
     btn.classList.add("active");
     experimentsFilter = btn.dataset.filter;
     renderExperimentsTable();
+  });
+  document.querySelector('.lib-item[data-library="all"]').addEventListener("click", () => {
+    experimentsLibrary = "all";
+    document.querySelectorAll(".experiments-sidebar-section .lib-item").forEach((el) => {
+      el.classList.toggle("active", el.dataset.library === "all");
+    });
+    renderExperimentsTable();
+  });
+  document.querySelector('.lib-item[data-library="unassigned"]').addEventListener("click", () => {
+    experimentsLibrary = "unassigned";
+    document.querySelectorAll(".experiments-sidebar-section .lib-item").forEach((el) => {
+      el.classList.toggle("active", el.dataset.library === "unassigned");
+    });
+    renderExperimentsTable();
+  });
+  experimentsNewProjectBtn.addEventListener("click", async () => {
+    const name = prompt("Project name:");
+    if (!name) return;
+    try {
+      await api("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      projectsRegistry = await api("/api/projects");
+      renderProjectSidebar();
+    } catch (err) {
+      alert(`Could not create project: ${err.message}`);
+    }
+  });
+
+  const projectTagPopover = document.getElementById("project-tag-popover");
+  const projectTagList = document.getElementById("project-tag-list");
+  const projectTagPopoverEmpty = document.getElementById("project-tag-popover-empty");
+  // The "Edit"/"Add" button that opens this stops its own click from
+  // reaching here (see editBtn's listener above), so this only has to
+  // handle an actual click outside the popover.
+  document.addEventListener("click", (event) => {
+    if (!projectTagPopover.classList.contains("open")) return;
+    if (projectTagPopover.contains(event.target)) return;
+    closeProjectTagPopover();
   });
 
   // Phase 3, chunk 1's local MyST preview, folded into Write itself

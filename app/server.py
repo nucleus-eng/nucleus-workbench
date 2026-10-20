@@ -395,8 +395,72 @@ def list_experiments() -> list[dict[str, Any]]:
                 "wells_used": len(rows),
                 "measurements_count": len(files.get("measurements", [])),
                 "figures_count": len(files.get("figures", [])),
+                "projects": manifest.get("projects", []),
             })
     return found
+
+
+# Projects (added 2026-10-19, from the "1b" wireframe the user supplied):
+# grouping experiments into a project is explicitly "a tag on the
+# experiment, not a copy" per that wireframe's own caption, which matches
+# this project's existing decision log ("projects and series are links and
+# queries, not bigger files"). A project is a small, repo-wide registry
+# (name + an auto-assigned color), kept separate from any one experiment's
+# manifest.json; membership itself lives as a plain list of project names on
+# each experiment's own manifest, so a project is deleted just by removing
+# it from the registry, never by touching the experiments that reference it.
+PROJECTS_PATH = REPO_ROOT / "projects.json"
+PROJECT_COLOR_PALETTE = [
+    "#2563eb", "#b45309", "#16a34a", "#9333ea", "#dc2626", "#0d9488", "#be185d", "#64748b",
+]
+
+
+def _read_projects() -> list[dict[str, Any]]:
+    if not PROJECTS_PATH.is_file():
+        return []
+    return json.loads(PROJECTS_PATH.read_text(encoding="utf-8"))
+
+
+def _write_projects(projects: list[dict[str, Any]]) -> None:
+    PROJECTS_PATH.write_text(json.dumps(projects, indent=2) + "\n", encoding="utf-8")
+
+
+def list_projects() -> list[dict[str, Any]]:
+    return _read_projects()
+
+
+def create_project(name: str) -> dict[str, Any]:
+    name = name.strip()
+    if not name:
+        raise HTTPException(400, "a project needs a name")
+    projects = _read_projects()
+    for project in projects:
+        if project["name"] == name:
+            return project
+    color = PROJECT_COLOR_PALETTE[len(projects) % len(PROJECT_COLOR_PALETTE)]
+    project = {"name": name, "color": color}
+    projects.append(project)
+    _write_projects(projects)
+    return project
+
+
+def tag_experiment(container: str, projects: list[str]) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    path = container_dir / "manifest.json"
+    if not path.is_file():
+        raise HTTPException(400, f"no manifest.json to tag: {container}")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    # De-duplicated, in the order the caller gave them, dropping anything
+    # blank -- the frontend sends the experiment's full intended membership
+    # each time, not one project to add or remove.
+    seen: list[str] = []
+    for name in projects:
+        name = name.strip()
+        if name and name not in seen:
+            seen.append(name)
+    manifest["projects"] = seen
+    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return {"container": container, "projects": seen}
 
 
 def create_experiment(title: str) -> dict[str, Any]:
@@ -1324,6 +1388,15 @@ class KeepFigureRequest(BaseModel):
     caption: str | None = None
 
 
+class CreateProjectRequest(BaseModel):
+    name: str
+
+
+class TagExperimentRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    projects: list[str]
+
+
 @app.get("/api/platemap")
 def get_platemap(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
     return read_platemap(container)
@@ -1370,6 +1443,21 @@ def get_experiments() -> list[dict[str, Any]]:
 @app.post("/api/experiments")
 def post_create_experiment(body: CreateExperimentRequest) -> dict[str, Any]:
     return create_experiment(body.title)
+
+
+@app.get("/api/projects")
+def get_projects() -> list[dict[str, Any]]:
+    return list_projects()
+
+
+@app.post("/api/projects")
+def post_create_project(body: CreateProjectRequest) -> dict[str, Any]:
+    return create_project(body.name)
+
+
+@app.post("/api/experiments/tag")
+def post_tag_experiment(body: TagExperimentRequest) -> dict[str, Any]:
+    return tag_experiment(body.container, body.projects)
 
 
 @app.post("/api/preview")
