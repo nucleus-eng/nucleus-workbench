@@ -36,6 +36,7 @@ to the real rollout; a first build uses a plain local key.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import csv
 import datetime
@@ -88,6 +89,80 @@ SHARED_COLUMNS = [*REQUIRED_COLUMNS, "Rxn Volume (uL)"]
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
 GITHUB_REPO = os.environ.get("GITHUB_REPO")
 GITHUB_API_BASE = os.environ.get("GITHUB_API_BASE", "https://api.github.com")
+
+# The "plain local key" half of PHASE2-SCOPE.md decision 3: a first,
+# single-user build skips the shared internal proxy and uses a plain
+# Anthropic API key instead, the same way GITHUB_TOKEN works above. Unlike
+# GITHUB_TOKEN, this key gets a real in-app settings affordance rather than
+# only an environment variable, since the credential pain this solves
+# (a missing or stale key with no way to fix it short of quitting the app) is
+# the thing it was built for. Stored at the repo root like projects.json,
+# gitignored, never committed. A stored key always wins, so saving a new one
+# here overrides a stale `ANTHROPIC_API_KEY` or expired `claude` CLI OAuth
+# session in the launching shell; with nothing stored, that ambient
+# environment variable still works, so an existing dev setup is not broken.
+CREDENTIALS_PATH = REPO_ROOT / "credentials.json"
+ANTHROPIC_API_VERSION = "2023-06-01"
+
+
+def _read_credentials() -> dict[str, Any]:
+    if not CREDENTIALS_PATH.is_file():
+        return {}
+    return json.loads(CREDENTIALS_PATH.read_text(encoding="utf-8"))
+
+
+def _write_credentials(data: dict[str, Any]) -> None:
+    CREDENTIALS_PATH.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def get_anthropic_api_key() -> str | None:
+    return _read_credentials().get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY") or None
+
+
+def _mask_key(key: str) -> str:
+    if len(key) <= 10:
+        return "*" * len(key)
+    return f"{key[:6]}…{key[-4:]}"
+
+
+def get_credential_status() -> dict[str, Any]:
+    stored = _read_credentials().get("anthropic_api_key")
+    if stored:
+        return {"configured": True, "source": "stored", "masked": _mask_key(stored)}
+    env_key = os.environ.get("ANTHROPIC_API_KEY")
+    if env_key:
+        return {"configured": True, "source": "environment", "masked": _mask_key(env_key)}
+    return {"configured": False, "source": None, "masked": None}
+
+
+def _validate_anthropic_key(key: str) -> tuple[bool, str | None]:
+    """A cheap, free check: GET /v1/models needs no completion tokens, so a
+    pasted-in typo surfaces immediately at save time, not on the first real
+    chat turn.
+    """
+    request = urllib.request.Request("https://api.anthropic.com/v1/models")
+    request.add_header("x-api-key", key)
+    request.add_header("anthropic-version", ANTHROPIC_API_VERSION)
+    try:
+        with urllib.request.urlopen(request, timeout=15):
+            return True, None
+    except urllib.error.HTTPError as err:
+        if err.code == 401:
+            return False, "Anthropic rejected this key (401 Unauthorized). Check it was copied in full."
+        return False, f"Anthropic returned an unexpected error ({err.code})."
+    except urllib.error.URLError as err:
+        return False, f"Could not reach the Anthropic API to check this key: {err.reason}"
+
+
+def _require_anthropic_key() -> str:
+    key = get_anthropic_api_key()
+    if not key:
+        raise HTTPException(
+            400,
+            "No Anthropic API key configured. Open Settings, in the global toolbar, to add one.",
+        )
+    return key
+
 
 WELL_RE = re.compile(r"^([A-Pa-p])0?(\d{1,2})$")
 # Matches a well-shaped token in a checker message, e.g. "A1" or "P24", so a
@@ -764,6 +839,7 @@ async def _get_chat_session(container: str) -> ClaudeSDKClient:
     if container in _CHAT_SESSIONS:
         return _CHAT_SESSIONS[container]
 
+    api_key = _require_anthropic_key()
     container_dir = _container_dir(container)
     last_result: dict[str, Any] = {}
     _CHAT_LAST_EDIT[container] = last_result
@@ -775,6 +851,13 @@ async def _get_chat_session(container: str) -> ClaudeSDKClient:
         cwd=str(container_dir),
         plugins=[{"type": "local", "path": str(PLUGIN_PATH)}],
         mcp_servers={"nucleus_bench": nucleus_bench_tools},
+        # Merged over this process's own environment by the SDK itself,
+        # overriding any inherited ANTHROPIC_API_KEY -- the one place the
+        # configured credential actually reaches the CLI subprocess. No
+        # `ClaudeAgentOptions` field takes a key directly; this is the
+        # documented mechanism, confirmed by reading the installed SDK's own
+        # `types.py` rather than assumed.
+        env={"ANTHROPIC_API_KEY": api_key},
         # The locked-down pattern the Agent SDK docs themselves recommend:
         # allowed_tools plus permission_mode "dontAsk" means exactly these
         # tools run, and every other call is denied rather than prompted.
@@ -1128,6 +1211,7 @@ async def _get_write_chat_session(container: str) -> ClaudeSDKClient:
     if container in _WRITE_CHAT_SESSIONS:
         return _WRITE_CHAT_SESSIONS[container]
 
+    api_key = _require_anthropic_key()
     container_dir = _container_dir(container)
     cdk_tool = _make_cdk_tool(container)
     write_tools = create_sdk_mcp_server(
@@ -1140,6 +1224,7 @@ async def _get_write_chat_session(container: str) -> ClaudeSDKClient:
         permission_mode="dontAsk",
         system_prompt={"type": "preset", "preset": "claude_code", "append": WRITE_SYSTEM_PROMPT},
         setting_sources=[],
+        env={"ANTHROPIC_API_KEY": api_key},
     )
     client = ClaudeSDKClient(options=options)
     await client.connect()
@@ -1192,6 +1277,7 @@ async def _get_analyze_chat_session(container: str) -> ClaudeSDKClient:
     if container in _ANALYZE_CHAT_SESSIONS:
         return _ANALYZE_CHAT_SESSIONS[container]
 
+    api_key = _require_anthropic_key()
     container_dir = _container_dir(container)
     draft_tool = _make_cdk_draft_tool(container)
     analyze_tools = create_sdk_mcp_server(
@@ -1204,11 +1290,29 @@ async def _get_analyze_chat_session(container: str) -> ClaudeSDKClient:
         permission_mode="dontAsk",
         system_prompt={"type": "preset", "preset": "claude_code", "append": ANALYZE_SYSTEM_PROMPT},
         setting_sources=[],
+        env={"ANTHROPIC_API_KEY": api_key},
     )
     client = ClaudeSDKClient(options=options)
     await client.connect()
     _ANALYZE_CHAT_SESSIONS[container] = client
     return client
+
+
+async def _reset_chat_sessions() -> None:
+    """Every `ClaudeAgentOptions`, including its `env`, is fixed once a
+    session calls `connect()` (PHASE2-SCOPE.md's own chunk-4 finding), so an
+    already-open Design, Write, or Analyze session keeps using whatever key
+    it started with even after the stored credential changes. Saving or
+    removing a key tears down every open session instead; the next chat turn
+    on any of them reconnects fresh and picks up the new credential.
+    """
+    for sessions in (_CHAT_SESSIONS, _WRITE_CHAT_SESSIONS, _ANALYZE_CHAT_SESSIONS):
+        for client in sessions.values():
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+        sessions.clear()
 
 
 # Phase 4, chunk 1: the completeness and container-contents panel from the
@@ -1390,6 +1494,10 @@ def push_pack(container: str, version: int | None = None) -> dict[str, Any]:
 app = FastAPI()
 
 
+class SetApiKeyRequest(BaseModel):
+    api_key: str
+
+
 class WriteAndCheckRequest(BaseModel):
     container: str = DEFAULT_CONTAINER
     wells: list[str]
@@ -1457,6 +1565,39 @@ class UpdateProjectNotesRequest(BaseModel):
     name: str
     goal: str = ""
     conclusions: list[ConclusionIn] = []
+
+
+@app.get("/api/settings/anthropic-key")
+def get_anthropic_key_status() -> dict[str, Any]:
+    return get_credential_status()
+
+
+@app.post("/api/settings/anthropic-key")
+async def post_anthropic_key(body: SetApiKeyRequest) -> dict[str, Any]:
+    key = body.api_key.strip()
+    if not key:
+        return {"ok": False, "error": "Enter a key first."}
+    # _validate_anthropic_key is a blocking network call (up to 15s on a
+    # timeout); run it off the event loop so it cannot stall every other
+    # request -- the Design/Write/Analyze websockets included -- for the
+    # duration of the check.
+    valid, error = await asyncio.to_thread(_validate_anthropic_key, key)
+    if not valid:
+        return {"ok": False, "error": error}
+    creds = _read_credentials()
+    creds["anthropic_api_key"] = key
+    _write_credentials(creds)
+    await _reset_chat_sessions()
+    return {"ok": True, **get_credential_status()}
+
+
+@app.delete("/api/settings/anthropic-key")
+async def delete_anthropic_key() -> dict[str, Any]:
+    creds = _read_credentials()
+    creds.pop("anthropic_api_key", None)
+    _write_credentials(creds)
+    await _reset_chat_sessions()
+    return get_credential_status()
 
 
 @app.get("/api/platemap")

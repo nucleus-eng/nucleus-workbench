@@ -64,6 +64,12 @@ function containerUrl(relativePath) {
 async function main() {
   document.getElementById("container-label").textContent = CONTAINER;
 
+  // Set by refreshCredentialStatus, below, and read by each chat pane's
+  // connect function so a missing key skips the connection attempt
+  // entirely, rather than opening a doomed websocket that only duplicates
+  // what the credential banner already says.
+  let anthropicConfigured = false;
+
   // The toolbar's own quick-switch dropdown, kept alongside the Experiments
   // catalog overlay below (added 2026-10-19) rather than replaced by it: this
   // is faster once a scientist already knows which container they want.
@@ -871,7 +877,16 @@ async function main() {
   }
 
   function connectWriteChat() {
-    if (writeWs) return;
+    // Skip the attempt entirely with no key configured: the credential
+    // banner above the chat form already says so, and opening a websocket
+    // doomed to the server's own "no key configured" error would only
+    // duplicate that message as a chat bubble too.
+    if (!anthropicConfigured) return;
+    // Checks readyState, not just truthiness: a prior attempt with no (or a
+    // bad) Anthropic key closes this socket right after the server's own
+    // "no key configured" error, so re-opening Write after fixing the key in
+    // Settings must retry rather than silently reuse the dead connection.
+    if (writeWs && writeWs.readyState !== WebSocket.CLOSED) return;
     writeWs = new WebSocket(
       `${wsProtocol}//${location.host}/ws/write-chat?container=${encodeURIComponent(CONTAINER)}`
     );
@@ -1077,7 +1092,11 @@ async function main() {
   }
 
   function connectAnalyzeChat() {
-    if (analyzeWs) return;
+    // Same reasoning as connectWriteChat: skip a connection attempt doomed
+    // to the server's own "no key configured" error, since the credential
+    // banner already covers it.
+    if (!anthropicConfigured) return;
+    if (analyzeWs && analyzeWs.readyState !== WebSocket.CLOSED) return;
     analyzeWs = new WebSocket(
       `${wsProtocol}//${location.host}/ws/analyze-chat?container=${encodeURIComponent(CONTAINER)}`
     );
@@ -1442,6 +1461,150 @@ async function main() {
     }
   });
 
+  // Settings: the Anthropic API key the Design, Write, and Analyze chat
+  // sessions use (PHASE2-SCOPE.md decision 3's "plain local key" half). A
+  // real in-app way to set, see, and fix this, instead of only whatever
+  // ANTHROPIC_API_KEY or `claude` CLI OAuth session happens to be present in
+  // the shell that launched this app. Queried once up front and again after
+  // every save or remove, so every chat pane's banner and the settings panel
+  // itself always agree on the current state.
+  const settingsBtn = document.getElementById("settings-btn");
+  const settingsOverlay = document.getElementById("settings-overlay");
+  const settingsKeyStatus = document.getElementById("settings-key-status");
+  const settingsKeyInput = document.getElementById("settings-key-input");
+  const settingsSaveBtn = document.getElementById("settings-save-btn");
+  const settingsRemoveBtn = document.getElementById("settings-remove-btn");
+  const settingsStatus = document.getElementById("settings-status");
+  const settingsCloseBtn = document.getElementById("settings-close-btn");
+
+  // Each chat pane gets a banner plus its own input/send pair to disable, so
+  // a missing key shows as an obvious, actionable prompt in every pane that
+  // needs the credential, rather than only surfacing once chat is tried.
+  const CREDENTIAL_PANES = [
+    {
+      banner: document.getElementById("chat-credential-banner"),
+      input: document.getElementById("chat-input"),
+      send: document.getElementById("chat-send"),
+    },
+    {
+      banner: document.getElementById("write-credential-banner"),
+      input: document.getElementById("write-chat-input"),
+      send: document.getElementById("write-chat-send"),
+    },
+    {
+      banner: document.getElementById("analyze-credential-banner"),
+      input: document.getElementById("analyze-chat-input"),
+      send: document.getElementById("analyze-chat-send"),
+    },
+  ];
+
+  function openSettings() {
+    settingsOverlay.classList.add("open");
+    settingsKeyInput.value = "";
+    settingsStatus.textContent = "";
+    settingsStatus.className = "";
+    refreshCredentialStatus();
+  }
+
+  function renderCredentialPanes(status) {
+    for (const { banner, input, send } of CREDENTIAL_PANES) {
+      input.disabled = !status.configured;
+      send.disabled = !status.configured;
+      banner.textContent = "";
+      if (status.configured) {
+        banner.classList.remove("visible");
+        continue;
+      }
+      banner.classList.add("visible");
+      banner.append("No Anthropic API key configured. ");
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.textContent = "Open Settings";
+      openBtn.addEventListener("click", openSettings);
+      banner.appendChild(openBtn);
+    }
+  }
+
+  function renderSettingsKeyStatus(status) {
+    settingsKeyStatus.textContent = "";
+    if (!status.configured) {
+      settingsKeyStatus.append("No key configured yet.");
+      settingsRemoveBtn.style.display = "none";
+      return;
+    }
+    const sourceLabel = status.source === "stored" ? "saved here" : "this shell's ANTHROPIC_API_KEY";
+    settingsKeyStatus.append(`Configured, ${sourceLabel}: `);
+    const code = document.createElement("code");
+    code.textContent = status.masked;
+    settingsKeyStatus.appendChild(code);
+    settingsRemoveBtn.style.display = status.source === "stored" ? "" : "none";
+  }
+
+  async function refreshCredentialStatus() {
+    const status = await api("/api/settings/anthropic-key").catch(
+      () => ({ configured: false, source: null, masked: null })
+    );
+    anthropicConfigured = status.configured;
+    renderCredentialPanes(status);
+    renderSettingsKeyStatus(status);
+    // Design's chat connects eagerly on page load and has no nav click to
+    // retry on, unlike Write/Analyze, so a newly configured key reconnects
+    // it directly here; connectDesignChat itself is a no-op if already open.
+    if (status.configured) connectDesignChat();
+    return status;
+  }
+
+  settingsBtn.addEventListener("click", openSettings);
+  settingsCloseBtn.addEventListener("click", () => settingsOverlay.classList.remove("open"));
+
+  settingsSaveBtn.addEventListener("click", async () => {
+    const key = settingsKeyInput.value.trim();
+    if (!key) {
+      settingsStatus.textContent = "Paste a key first.";
+      settingsStatus.className = "error";
+      return;
+    }
+    settingsSaveBtn.disabled = true;
+    settingsStatus.textContent = "Checking with Anthropic…";
+    settingsStatus.className = "";
+    try {
+      const result = await api("/api/settings/anthropic-key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: key }),
+      });
+      if (result.ok) {
+        settingsKeyInput.value = "";
+        settingsStatus.textContent = "Saved.";
+        settingsStatus.className = "success";
+        await refreshCredentialStatus();
+      } else {
+        settingsStatus.textContent = result.error ?? "Could not save this key.";
+        settingsStatus.className = "error";
+      }
+    } catch (err) {
+      settingsStatus.textContent = `Save failed: ${err.message}`;
+      settingsStatus.className = "error";
+    } finally {
+      settingsSaveBtn.disabled = false;
+    }
+  });
+
+  settingsRemoveBtn.addEventListener("click", async () => {
+    settingsRemoveBtn.disabled = true;
+    try {
+      await api("/api/settings/anthropic-key", { method: "DELETE" });
+      settingsStatus.textContent = "Removed.";
+      settingsStatus.className = "success";
+      await refreshCredentialStatus();
+    } catch (err) {
+      settingsStatus.textContent = `Remove failed: ${err.message}`;
+      settingsStatus.className = "error";
+    } finally {
+      settingsRemoveBtn.disabled = false;
+    }
+  });
+
   // Chunk 4: the narrowed chat. It never gets a synthetic message for a
   // widget edit (decision 4's sync-point design); it only sees what the
   // scientist actually types. A "state" message back means the assistant's
@@ -1462,44 +1625,61 @@ async function main() {
   }
 
   const wsProtocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(
-    `${wsProtocol}//${location.host}/ws/chat?container=${encodeURIComponent(CONTAINER)}`
-  );
+  let ws = null;
   let assistantTurnDiv = null;
 
-  ws.addEventListener("message", (event) => {
-    const msg = JSON.parse(event.data);
-    if (msg.type === "text") {
-      if (!assistantTurnDiv) assistantTurnDiv = appendChatMsg("assistant", "");
-      assistantTurnDiv.textContent += (assistantTurnDiv.textContent ? "\n" : "") + msg.text;
-    } else if (msg.type === "tool_use") {
-      appendChatMsg("tool_use", `using ${msg.name}`);
-    } else if (msg.type === "state") {
-      header = msg.header;
-      rows = msg.rows;
-      model.set("wells", msg.wells);
-      model.set("findings", msg.findings ?? []);
-      model.save_changes();
-      renderCheckerPanel(msg.findings ?? [], msg.summary ?? null);
-      renderSelectionPanel();
-      assistantTurnDiv = null;
-      chatSend.disabled = false;
-    } else if (msg.type === "error") {
-      appendChatMsg("error", msg.message);
-      chatSend.disabled = false;
-    }
-  });
-  ws.addEventListener("error", () => appendChatMsg("error", "Chat connection failed."));
+  // Unlike Write/Analyze, Design's chat connects eagerly (it is the default
+  // screen), so there is no nav click to retry on after fixing a missing key
+  // in Settings. refreshCredentialStatus, below, calls this again once a key
+  // is configured, same readyState check as Write/Analyze's own reconnect.
+  function connectDesignChat() {
+    if (!anthropicConfigured) return;
+    if (ws && ws.readyState !== WebSocket.CLOSED) return;
+    ws = new WebSocket(
+      `${wsProtocol}//${location.host}/ws/chat?container=${encodeURIComponent(CONTAINER)}`
+    );
+    assistantTurnDiv = null;
+
+    ws.addEventListener("message", (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "text") {
+        if (!assistantTurnDiv) assistantTurnDiv = appendChatMsg("assistant", "");
+        assistantTurnDiv.textContent += (assistantTurnDiv.textContent ? "\n" : "") + msg.text;
+      } else if (msg.type === "tool_use") {
+        appendChatMsg("tool_use", `using ${msg.name}`);
+      } else if (msg.type === "state") {
+        header = msg.header;
+        rows = msg.rows;
+        model.set("wells", msg.wells);
+        model.set("findings", msg.findings ?? []);
+        model.save_changes();
+        renderCheckerPanel(msg.findings ?? [], msg.summary ?? null);
+        renderSelectionPanel();
+        assistantTurnDiv = null;
+        chatSend.disabled = false;
+      } else if (msg.type === "error") {
+        appendChatMsg("error", msg.message);
+        chatSend.disabled = false;
+      }
+    });
+    ws.addEventListener("error", () => appendChatMsg("error", "Chat connection failed."));
+  }
 
   chatForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = chatInput.value.trim();
-    if (!text || ws.readyState !== WebSocket.OPEN) return;
+    if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
     appendChatMsg("user", text);
     chatInput.value = "";
     chatSend.disabled = true;
     ws.send(text);
   });
+
+  // Placed last: this is the one call that needs every chat pane (Design,
+  // Write, Analyze) and the Settings panel already wired up, since a
+  // configured key reconnects Design's chat immediately (see
+  // connectDesignChat above), not only after Settings is opened by hand.
+  await refreshCredentialStatus();
 }
 
 main().catch((err) => {

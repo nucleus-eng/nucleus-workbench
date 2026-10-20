@@ -9,3 +9,8 @@ test-data/
 
 .DS_Store
 .venv-cdk/
+
+# Local Anthropic API key for the embedded Agent SDK chat sessions (the
+# "plain local key" half of PHASE2-SCOPE.md decision 3). Set from the app's
+# own Settings modal, read by app/server.py, never committed.
+credentials.json

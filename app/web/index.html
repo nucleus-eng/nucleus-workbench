@@ -459,6 +459,45 @@
   #measurement-path-row input { flex: 1; }
   #measurement-attach-btn { margin-top: 4px; width: 100%; padding: 8px 12px; font-size: 13px; }
   #measurement-status { font-size: 12px; color: var(--ink-secondary); min-height: 1.4em; }
+
+  /* ---------- Settings modal: the Anthropic API key the embedded chat
+     sessions use (PHASE2-SCOPE.md decision 3's "plain local key" half) ---------- */
+  #settings-overlay {
+    position: fixed; inset: 0; background: rgba(10, 10, 9, 0.45); z-index: 20;
+    display: none; align-items: center; justify-content: center;
+  }
+  #settings-overlay.open { display: flex; }
+  #settings-panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    padding: 22px; width: 420px; box-shadow: var(--shadow-md);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  #settings-panel h2 {
+    font-size: 14px; font-weight: 650; text-transform: none; letter-spacing: normal;
+    color: var(--ink); margin: 0;
+  }
+  #settings-key-status { font-size: 12.5px; color: var(--ink-secondary); }
+  #settings-key-status .configured { color: var(--success); }
+  #settings-key-status .not-configured { color: var(--warn); }
+  #settings-actions { display: flex; gap: 8px; align-items: center; }
+  #settings-save-btn { flex: 1; padding: 8px 12px; font-size: 13px; }
+  #settings-status { font-size: 12px; color: var(--ink-secondary); min-height: 1.4em; }
+  #settings-status.error { color: var(--danger); }
+  #settings-status.success { color: var(--success); }
+
+  /* Shown in Design/Write/Analyze's chat panes when no key is configured,
+     instead of letting the missing key surface only as an SDK auth error on
+     the first chat turn. */
+  .chat-credential-banner {
+    display: none; font-size: 12px; line-height: 1.5; padding: 8px 9px;
+    border-radius: var(--radius-sm); background: var(--surface-hover);
+    border: 1px solid var(--border-strong); color: var(--ink-secondary);
+  }
+  .chat-credential-banner.visible { display: block; }
+  .chat-credential-banner button {
+    font: inherit; font-size: 12px; font-weight: 600; color: var(--accent);
+    background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline;
+  }
 </style>
 </head>
 <body>
@@ -479,6 +518,7 @@
       <button id="nav-pack-btn" class="btn" data-screen="pack">Pack &amp; push</button>
     </div>
     <span class="container-label" id="container-label"></span>
+    <button id="settings-btn" class="btn" type="button">Settings</button>
   </div>
   <div id="screens">
     <div id="design-screen" class="screen active">
@@ -489,6 +529,7 @@
           <code>composition.csv</code> and the DNA parts in <code>provenance.yaml</code>. It does
           not author a layout from scratch.</p>
         <div id="chat-log"></div>
+        <div id="chat-credential-banner" class="chat-credential-banner"></div>
         <form id="chat-form" class="chat-form">
           <input id="chat-input" class="chat-input" type="text" placeholder="Ask about a finding…"
                  autocomplete="off" />
@@ -537,6 +578,7 @@
             and measurement data. Every request replaces the draft below &mdash; nothing is saved
             until you click Keep figure.</p>
           <div id="analyze-chat-log"></div>
+          <div id="analyze-credential-banner" class="chat-credential-banner"></div>
           <form id="analyze-chat-form" class="chat-form">
             <input id="analyze-chat-input" class="chat-input" type="text"
                    placeholder="Ask for a plot or a change…" autocomplete="off" />
@@ -584,6 +626,7 @@
             experiment's platemap and measurement data, saved as a rerunnable file. Ask in chat
             instead to direct what it shows, or request a variant.</p>
           <div id="write-chat-log"></div>
+          <div id="write-credential-banner" class="chat-credential-banner"></div>
           <form id="write-chat-form" class="chat-form">
             <input id="write-chat-input" class="chat-input" type="text"
                    placeholder="Ask for a draft or a figure…" autocomplete="off" />
@@ -764,6 +807,26 @@
       <button id="measurement-attach-btn" class="btn btn-primary">Attach</button>
       <div id="measurement-status"></div>
       <button id="measurement-cancel-btn" class="btn btn-quiet" type="button">Cancel</button>
+    </div>
+  </div>
+  <div id="settings-overlay">
+    <div id="settings-panel">
+      <h2>Settings</h2>
+      <p class="note" style="margin:0;">The Anthropic API key the Design, Write, and Analyze chat
+        assistants use. Stored locally in <code>credentials.json</code>, at the repo root, never
+        committed to git. A key entered here overrides a stale key or expired <code>claude</code>
+        CLI session in the shell this app was launched from.</p>
+      <div id="settings-key-status">Checking…</div>
+      <div class="field-row">
+        <label>New key</label>
+        <input id="settings-key-input" type="password" placeholder="sk-ant-…" autocomplete="off" />
+      </div>
+      <div id="settings-actions">
+        <button id="settings-save-btn" class="btn btn-primary" type="button">Save</button>
+        <button id="settings-remove-btn" class="btn btn-quiet" type="button" style="display:none;">Remove</button>
+      </div>
+      <div id="settings-status"></div>
+      <button id="settings-close-btn" class="btn btn-quiet" type="button">Close</button>
     </div>
   </div>
   <script type="module" src="./host.js"></script>
