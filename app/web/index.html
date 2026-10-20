@@ -95,7 +95,15 @@
   .chat-send { font-size: 13px; padding: 7px 14px; }
 
   /* ---------- Design screen: plate pane + toolbar ---------- */
-  #plate-pane { padding: 16px 20px; overflow: auto; }
+  #plate-pane { padding: 16px 20px; overflow: auto; position: relative; }
+  #plate-pane.drag-over { background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
+  #plate-drop-hint {
+    display: none; position: absolute; inset: 10px; border: 2px dashed var(--accent);
+    border-radius: var(--radius-lg); align-items: center; justify-content: center;
+    font-size: 14px; font-weight: 600; color: var(--accent); pointer-events: none; z-index: 5;
+    background: color-mix(in srgb, var(--accent) 5%, transparent);
+  }
+  #plate-pane.drag-over #plate-drop-hint { display: flex; }
   #plate-root { width: 100%; max-width: 900px; height: 760px; }
 
   /* Persistent across every screen, so switching screens or experiments
@@ -429,6 +437,7 @@
           <div class="toolbar-group">
             <button id="upload-platemap-btn" class="btn">Upload platemap</button>
             <input id="upload-platemap-input" type="file" accept=".csv" style="display:none" />
+            <span class="note" style="margin:0;">or drag a CSV in</span>
             <button id="attach-measurement-btn" class="btn">Attach measurement</button>
           </div>
         </div>
@@ -440,6 +449,7 @@
           <code>experiments/</code> — it opens as a blank plate, since placing a well on an empty
           plate is not this app's job, per the 2026-10-17 re-scope.</p>
         <div id="plate-root"></div>
+        <div id="plate-drop-hint">Drop a platemap CSV to upload</div>
       </div>
       <div id="side-pane">
         <div class="side-section">

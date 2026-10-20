@@ -1023,11 +1023,8 @@ async function main() {
   // transport step for an already-authored file; it generates nothing.
   const uploadPlatemapBtn = document.getElementById("upload-platemap-btn");
   const uploadPlatemapInput = document.getElementById("upload-platemap-input");
-  uploadPlatemapBtn.addEventListener("click", () => uploadPlatemapInput.click());
-  uploadPlatemapInput.addEventListener("change", async () => {
-    const file = uploadPlatemapInput.files[0];
-    uploadPlatemapInput.value = "";
-    if (!file) return;
+
+  async function uploadPlatemapFile(file) {
     uploadPlatemapBtn.disabled = true;
     uploadPlatemapBtn.textContent = "Checking…";
     try {
@@ -1050,6 +1047,61 @@ async function main() {
       uploadPlatemapBtn.disabled = false;
       uploadPlatemapBtn.textContent = "Upload platemap";
     }
+  }
+
+  uploadPlatemapBtn.addEventListener("click", () => uploadPlatemapInput.click());
+  uploadPlatemapInput.addEventListener("change", () => {
+    const file = uploadPlatemapInput.files[0];
+    uploadPlatemapInput.value = "";
+    if (file) uploadPlatemapFile(file);
+  });
+
+  // Added 2026-10-19: dragging a platemap CSV onto Design's plate pane does
+  // the same thing as "Upload platemap" -- same function, same validation --
+  // just without the file-picker detour. Scoped to Design's plate pane, not
+  // the whole window, since a drop anywhere else on the page (the chat log,
+  // the side panel) has no obvious destination for a dropped file.
+  const platePane = document.getElementById("plate-pane");
+  let dragDepth = 0;
+
+  function hasFilePayload(event) {
+    return Array.from(event.dataTransfer?.types ?? []).includes("Files");
+  }
+
+  // A drop outside the plate pane has nowhere to go; without this, the
+  // browser's own default is to navigate away and open the dropped file.
+  window.addEventListener("dragover", (event) => {
+    if (hasFilePayload(event)) event.preventDefault();
+  });
+  window.addEventListener("drop", (event) => {
+    if (hasFilePayload(event)) event.preventDefault();
+  });
+
+  platePane.addEventListener("dragenter", (event) => {
+    if (!hasFilePayload(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    platePane.classList.add("drag-over");
+  });
+  platePane.addEventListener("dragover", (event) => {
+    if (!hasFilePayload(event)) return;
+    event.preventDefault();
+  });
+  platePane.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) platePane.classList.remove("drag-over");
+  });
+  platePane.addEventListener("drop", (event) => {
+    event.preventDefault();
+    dragDepth = 0;
+    platePane.classList.remove("drag-over");
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".csv")) {
+      checkerPanel.textContent = `"${file.name}" isn't a .csv file -- drop a platemap CSV instead.`;
+      return;
+    }
+    uploadPlatemapFile(file);
   });
 
   // Pulled forward from the 'Build & measure' phase, after discussion: a
