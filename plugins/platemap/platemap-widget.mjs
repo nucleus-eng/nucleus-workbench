@@ -63,7 +63,7 @@ function patternId(type) {
   return `pm-texture-${type.replace(/\s+/g, '-').toLowerCase()}`;
 }
 
-function buildGrid96(svg, wells, { showTooltip, hideTooltip }) {
+function buildGrid96(svg, wells, { showTooltip, hideTooltip, isSelected, isFinding, onWellClick }) {
   const byWell = new Map(wells.map((w) => [`${w.row}${w.col}`, w]));
   const presentTypes = TYPE_ORDER.filter((t) => wells.some((w) => canonicalType(w.type) === t));
 
@@ -94,7 +94,10 @@ function buildGrid96(svg, wells, { showTooltip, hideTooltip }) {
       const cy = padTop + ri * cell + cell / 2;
       const radius = cell * 0.36;
       const type = well ? canonicalType(well.type) : null;
-      const g = svgEl('g', { class: well ? 'pm-well' : 'pm-well-empty' });
+      const classes = [well ? 'pm-well' : 'pm-well-empty'];
+      if (well && isSelected?.(well)) classes.push('pm-well-selected');
+      if (well && isFinding?.(well)) classes.push('pm-well-finding');
+      const g = svgEl('g', { class: classes.join(' ') });
       const circle = svgEl('circle', { cx, cy, r: radius });
       circle.style.setProperty('fill', well ? `var(${type ? TYPE_COLOR_VAR[type] : '--pm-unknown'})` : 'var(--pm-empty)');
       g.appendChild(circle);
@@ -105,6 +108,7 @@ function buildGrid96(svg, wells, { showTooltip, hideTooltip }) {
         g.addEventListener('pointerenter', (evt) => showTooltip(evt, well));
         g.addEventListener('pointermove', (evt) => showTooltip(evt, well));
         g.addEventListener('pointerleave', hideTooltip);
+        if (onWellClick) g.addEventListener('click', (evt) => onWellClick(evt, well));
       }
       svg.appendChild(g);
     });
@@ -125,7 +129,7 @@ function buildGrid96(svg, wells, { showTooltip, hideTooltip }) {
   }
 }
 
-function buildGrid384(svg, wells, { showTooltip, hideTooltip }) {
+function buildGrid384(svg, wells, { showTooltip, hideTooltip, isSelected, isFinding, onWellClick }) {
   const byWell = new Map(wells.map((w) => [`${w.row}${w.col}`, w]));
   const presentTypes = TYPE_ORDER.filter((t) => wells.some((w) => canonicalType(w.type) === t));
 
@@ -170,7 +174,10 @@ function buildGrid384(svg, wells, { showTooltip, hideTooltip }) {
       const cy = padTop + ri * cell + cell / 2;
       const radius = cell * 0.4;
       const type = well ? canonicalType(well.type) : null;
-      const g = svgEl('g', { class: well ? 'pm-well' : 'pm-well-empty' });
+      const classes = [well ? 'pm-well' : 'pm-well-empty'];
+      if (well && isSelected?.(well)) classes.push('pm-well-selected');
+      if (well && isFinding?.(well)) classes.push('pm-well-finding');
+      const g = svgEl('g', { class: classes.join(' ') });
       const circle = svgEl('circle', { cx, cy, r: radius });
       circle.style.setProperty('fill', well ? `var(${type ? TYPE_COLOR_VAR[type] : '--pm-unknown'})` : 'var(--pm-empty)');
       g.appendChild(circle);
@@ -181,6 +188,7 @@ function buildGrid384(svg, wells, { showTooltip, hideTooltip }) {
         g.addEventListener('pointerenter', (evt) => showTooltip(evt, well));
         g.addEventListener('pointermove', (evt) => showTooltip(evt, well));
         g.addEventListener('pointerleave', hideTooltip);
+        if (onWellClick) g.addEventListener('click', (evt) => onWellClick(evt, well));
       }
       svg.appendChild(g);
     });
@@ -205,10 +213,47 @@ function buildGrid384(svg, wells, { showTooltip, hideTooltip }) {
 }
 
 function render({ model, el }) {
-  const wells = model.get('wells') ?? [];
   const experiment = model.get('experiment') ?? '';
   const height = model.get('height') ?? '560px';
   const plateSize = model.get('plateSize') === 384 ? 384 : 96;
+
+  // Selection and click handling are additive: a plain `render()` call with
+  // no selection support in the model (the published MyST path, read-only)
+  // still works, since `isSelected`/`onWellClick` degrade to no-ops there.
+  // The app passes a model whose `set`/`on`/`save_changes` are real, so
+  // clicking a well updates `selection` and an external host (the chat
+  // panel, the edit side-panel) can react to the same `change:selection`
+  // event this file fires.
+  let selection = new Set(model.get('selection') ?? []);
+  const canEdit = typeof model.set === 'function' && typeof model.save_changes === 'function';
+
+  function wellKey(well) {
+    return `${well.row}${well.col}`;
+  }
+  function isSelected(well) {
+    return selection.has(wellKey(well));
+  }
+  // `findings` is an array of {level, message, wells: [...]}, set by whatever
+  // last called the shared write-and-check function (app/server.py today,
+  // the assistant's own tool use from chunk 4 on). Read-only: clicking a
+  // well never changes this, only a fresh write-and-check result does.
+  function hasFinding(well) {
+    const key = wellKey(well);
+    return (model.get('findings') ?? []).some((f) => f.wells?.includes(key));
+  }
+  function onWellClick(evt, well) {
+    if (!canEdit) return;
+    const key = wellKey(well);
+    if (evt.shiftKey) {
+      selection = new Set(selection);
+      if (selection.has(key)) selection.delete(key);
+      else selection.add(key);
+    } else {
+      selection = new Set([key]);
+    }
+    model.set('selection', Array.from(selection));
+    model.save_changes();
+  }
 
   const root = document.createElement('div');
   root.className = 'pm-root';
@@ -232,6 +277,7 @@ function render({ model, el }) {
       --pm-type-control: #eda100;
       --pm-type-positive-control: #e87ba4;
       --pm-type-negative-control: #008300;
+      --pm-selection: #2563eb;
     }
     @media (prefers-color-scheme: dark) {
       :root:not([data-theme="light"]) .pm-root {
@@ -248,6 +294,7 @@ function render({ model, el }) {
         --pm-type-control: #c98500;
         --pm-type-positive-control: #d55181;
         --pm-type-negative-control: #008300;
+        --pm-selection: #60a5fa;
       }
     }
     :root[data-theme="dark"] .pm-root {
@@ -264,12 +311,16 @@ function render({ model, el }) {
       --pm-type-control: #c98500;
       --pm-type-positive-control: #d55181;
       --pm-type-negative-control: #008300;
+      --pm-selection: #60a5fa;
     }
     .pm-root svg { background: var(--pm-surface); width: 100%; height: 100%; }
     .pm-root .pm-header-text { fill: var(--pm-ink-muted); font-size: 11px; }
     .pm-root .pm-header-text-dense { font-size: 7px; }
     .pm-root .pm-well circle { stroke: var(--pm-gridline); stroke-width: 1; cursor: pointer; }
     .pm-root .pm-well-empty circle { fill: var(--pm-empty); stroke-dasharray: 2 2; }
+    .pm-root .pm-well.pm-well-selected circle { stroke: var(--pm-selection); stroke-width: 3; }
+    .pm-root .pm-well.pm-well-finding circle { stroke: var(--pm-finding, #eda100); stroke-width: 2; stroke-dasharray: 3 2; }
+    .pm-root .pm-well.pm-well-finding.pm-well-selected circle { stroke: var(--pm-selection); stroke-dasharray: 3 2; }
     .pm-root .pm-code {
       font-size: 8.5px; font-weight: 600; fill: #ffffff; text-anchor: middle;
       paint-order: stroke; stroke: rgba(0,0,0,0.45); stroke-width: 2px; pointer-events: none;
@@ -326,17 +377,35 @@ function render({ model, el }) {
     tooltip.style.opacity = '0';
   }
 
-  const tooltipHandlers = { showTooltip, hideTooltip };
-  if (plateSize === 384) {
-    buildGrid384(svg, wells, tooltipHandlers);
-  } else {
-    buildGrid96(svg, wells, tooltipHandlers);
+  const gridHandlers = { showTooltip, hideTooltip, isSelected, isFinding: hasFinding, onWellClick };
+  function draw() {
+    svg.replaceChildren();
+    const currentWells = model.get('wells') ?? [];
+    if (plateSize === 384) {
+      buildGrid384(svg, currentWells, gridHandlers);
+    } else {
+      buildGrid96(svg, currentWells, gridHandlers);
+    }
   }
+  draw();
+
+  // Re-draw whenever selection or well data changes, whether the change
+  // came from a click here or from an external edit (the app's side panel,
+  // eventually the chat session) calling `model.set` on the same model.
+  // `change:<name>` matches the event naming anywidget itself uses, so a
+  // real anywidget model works here with no change to this file.
+  model.on?.('change:selection', draw);
+  model.on?.('change:wells', draw);
+  model.on?.('change:findings', draw);
 
   root.appendChild(svg);
   el.appendChild(root);
 
-  return () => {};
+  return () => {
+    model.off?.('change:selection', draw);
+    model.off?.('change:wells', draw);
+    model.off?.('change:findings', draw);
+  };
 }
 
 export default { render };
