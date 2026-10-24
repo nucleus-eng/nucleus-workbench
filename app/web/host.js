@@ -1505,6 +1505,8 @@ async function main() {
 
   let header = initial.header;
   let rows = initial.rows;
+  let workbook = null;
+  let activeSheet = 0;
 
   document.getElementById("experiment-title").textContent =
     initial.experiment || "(untitled — empty plate)";
@@ -1581,13 +1583,7 @@ async function main() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ container: CONTAINER, wells: selected.map((r) => r.Well), edits }),
         });
-        header = result.header;
-        rows = result.rows;
-        model.set("wells", result.wells);
-        model.set("findings", result.findings);
-        model.save_changes();
-        renderCheckerPanel(result.findings, result.summary);
-        renderSelectionPanel();
+        applyPlatemapResult(result);
       } catch (err) {
         checkerPanel.textContent = `Write-and-check failed: ${err.message}`;
       } finally {
@@ -1596,6 +1592,19 @@ async function main() {
       }
     });
     selectionPanel.appendChild(apply);
+  }
+
+  // The one place that applies a platemap-shaped API response (header, rows,
+  // wells, findings) to app state, so write-and-check, CSV upload, and
+  // promoting a workbook sheet can't drift from each other.
+  function applyPlatemapResult(result) {
+    header = result.header;
+    rows = result.rows;
+    model.set("wells", result.wells);
+    model.set("findings", result.findings);
+    model.save_changes();
+    renderCheckerPanel(result.findings, result.summary);
+    renderSelectionPanel();
   }
 
   function renderCheckerPanel(findings, summary) {
@@ -1641,13 +1650,7 @@ async function main() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ container: CONTAINER, csv_content: csvContent }),
       });
-      header = result.header;
-      rows = result.rows;
-      model.set("wells", result.wells);
-      model.set("findings", result.findings);
-      model.save_changes();
-      renderCheckerPanel(result.findings, result.summary);
-      renderSelectionPanel();
+      applyPlatemapResult(result);
     } catch (err) {
       checkerPanel.textContent = `Upload failed: ${err.message}`;
     } finally {
@@ -1704,12 +1707,209 @@ async function main() {
     platePane.classList.remove("drag-over");
     const file = event.dataTransfer?.files?.[0];
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".csv")) {
-      checkerPanel.textContent = `"${file.name}" isn't a .csv file -- drop a platemap CSV instead.`;
-      return;
+    const name = file.name.toLowerCase();
+    if (name.endsWith(".csv")) {
+      uploadPlatemapFile(file);
+    } else if (name.endsWith(".xlsx")) {
+      uploadWorkbookFile(file);
+    } else {
+      checkerPanel.textContent =
+        `"${file.name}" isn't a .csv or .xlsx file -- drop a platemap CSV or build workbook instead.`;
     }
-    uploadPlatemapFile(file);
   });
+
+  // A scientist's own build file (a real multi-tab .xlsx), uploaded as-is
+  // for review and light cell edits. Separate from the platemap pipeline
+  // above: check-platemap.py only reads CSV/TSV, and nothing here writes
+  // back to the original .xlsx or feeds a sheet into that checker. Per the
+  // 2026-10-23 scoping discussion, the point is to see and nudge the build
+  // file inside the app, not to replace the external spreadsheet tool.
+  const uploadWorkbookBtn = document.getElementById("upload-workbook-btn");
+  const uploadWorkbookInput = document.getElementById("upload-workbook-input");
+  const plateViewBtn = document.getElementById("plate-view-btn");
+  const workbookViewBtn = document.getElementById("workbook-view-btn");
+  const plateView = document.getElementById("plate-view");
+  const workbookView = document.getElementById("workbook-view");
+  const workbookTabsEl = document.getElementById("workbook-tabs");
+  const workbookGridWrap = document.getElementById("workbook-grid-wrap");
+  const workbookEmpty = document.getElementById("workbook-empty");
+
+  function showPlateView() {
+    plateView.style.display = "";
+    workbookView.style.display = "none";
+    plateViewBtn.classList.add("active");
+    workbookViewBtn.classList.remove("active");
+  }
+  function showWorkbookView() {
+    plateView.style.display = "none";
+    workbookView.style.display = "";
+    plateViewBtn.classList.remove("active");
+    workbookViewBtn.classList.add("active");
+  }
+  plateViewBtn.addEventListener("click", showPlateView);
+  workbookViewBtn.addEventListener("click", showWorkbookView);
+
+  function columnLabel(index) {
+    let label = "";
+    let n = index;
+    do {
+      label = String.fromCharCode(65 + (n % 26)) + label;
+      n = Math.floor(n / 26) - 1;
+    } while (n >= 0);
+    return label;
+  }
+
+  function renderWorkbookTabs() {
+    workbookTabsEl.replaceChildren();
+    const sheets = workbook?.sheets ?? [];
+    sheets.forEach((sheet, i) => {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "workbook-tab" + (i === activeSheet ? " active" : "");
+      tab.textContent = sheet.name;
+      tab.addEventListener("click", () => {
+        activeSheet = i;
+        renderWorkbookTabs();
+        renderWorkbookGrid();
+      });
+      workbookTabsEl.appendChild(tab);
+    });
+  }
+
+  async function saveWorkbookCell(sheet, row, col, value) {
+    try {
+      await api("/api/workbook/cell", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER, sheet, row, col, value }),
+      });
+    } catch (err) {
+      workbookEmpty.style.display = "";
+      workbookEmpty.textContent = `Could not save that edit: ${err.message}`;
+    }
+  }
+
+  function renderWorkbookGrid() {
+    workbookGridWrap.replaceChildren();
+    const sheet = workbook?.sheets?.[activeSheet];
+    workbookEmpty.style.display = sheet ? "none" : "";
+    if (!sheet) return;
+
+    const colCount = sheet.rows.reduce((max, row) => Math.max(max, row.length), 0);
+    const table = document.createElement("table");
+    table.className = "workbook-grid";
+
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    headRow.appendChild(document.createElement("th"));
+    for (let c = 0; c < colCount; c++) {
+      const th = document.createElement("th");
+      th.textContent = columnLabel(c);
+      headRow.appendChild(th);
+    }
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    const tbody = document.createElement("tbody");
+    sheet.rows.forEach((row, r) => {
+      const tr = document.createElement("tr");
+      const rowLabel = document.createElement("th");
+      rowLabel.className = "workbook-row-label";
+      rowLabel.textContent = String(r + 1);
+      tr.appendChild(rowLabel);
+      for (let c = 0; c < colCount; c++) {
+        const td = document.createElement("td");
+        const asText = (v) => (v === null || v === undefined ? "" : String(v));
+        td.textContent = asText(row[c]);
+        td.contentEditable = "true";
+        td.addEventListener("blur", () => {
+          if (td.textContent === asText(row[c])) return;
+          row[c] = td.textContent;
+          saveWorkbookCell(activeSheet, r, c, td.textContent);
+        });
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    workbookGridWrap.appendChild(table);
+  }
+
+  async function uploadWorkbookFile(file) {
+    uploadWorkbookBtn.disabled = true;
+    uploadWorkbookBtn.textContent = "Reading…";
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      workbook = await api("/api/workbook/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER, content_base64: btoa(binary) }),
+      });
+      activeSheet = 0;
+      renderWorkbookTabs();
+      renderWorkbookGrid();
+      showWorkbookView();
+    } catch (err) {
+      workbookEmpty.style.display = "";
+      workbookEmpty.textContent = `Upload failed: ${err.message}`;
+    } finally {
+      uploadWorkbookBtn.disabled = false;
+      uploadWorkbookBtn.textContent = "Upload build workbook";
+    }
+  }
+
+  uploadWorkbookBtn.addEventListener("click", () => uploadWorkbookInput.click());
+  uploadWorkbookInput.addEventListener("change", () => {
+    const file = uploadWorkbookInput.files[0];
+    uploadWorkbookInput.value = "";
+    if (file) uploadWorkbookFile(file);
+  });
+
+  // A sheet that is already one row per well (Sheet6-shaped) is the real
+  // product this is all for -- turning it into the same CSV the existing
+  // platemap pipeline already accepts needs no new backend route, just a
+  // CSV serializer to go the other direction from csv.DictReader.
+  function csvField(value) {
+    const s = value === null || value === undefined ? "" : String(value);
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  }
+  function rowsToCsv(rows) {
+    return rows.map((row) => row.map(csvField).join(",")).join("\r\n");
+  }
+
+  const promoteSheetBtn = document.getElementById("promote-sheet-btn");
+  const promoteSheetStatus = document.getElementById("promote-sheet-status");
+
+  async function promoteSheetToPlatemap() {
+    const sheet = workbook?.sheets?.[activeSheet];
+    if (!sheet || !sheet.rows.length) return;
+    promoteSheetBtn.disabled = true;
+    promoteSheetBtn.textContent = "Checking…";
+    promoteSheetStatus.textContent = "";
+    try {
+      const result = await api("/api/platemap/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER, csv_content: rowsToCsv(sheet.rows) }),
+      });
+      applyPlatemapResult(result);
+      showPlateView();
+    } catch (err) {
+      promoteSheetStatus.textContent = `Could not use this sheet as the platemap: ${err.message}`;
+    } finally {
+      promoteSheetBtn.disabled = false;
+      promoteSheetBtn.textContent = "Use this sheet as the platemap";
+    }
+  }
+
+  promoteSheetBtn.addEventListener("click", promoteSheetToPlatemap);
+
+  const initialWorkbook = await api(`/api/workbook?container=${encodeURIComponent(CONTAINER)}`);
+  if (initialWorkbook.sheets?.length) workbook = initialWorkbook;
+  renderWorkbookTabs();
+  renderWorkbookGrid();
 
   // Pulled forward from the 'Build & measure' phase, after discussion: a
   // container built through the app had no way to reference a measurement

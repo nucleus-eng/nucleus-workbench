@@ -20,3 +20,10 @@ Repression failed above 1 nM DNA. At 0.5 nM and 0.1 nM, fluorescence fold change
 ## Next
 
 The 2026-09-26 build tests whether a longer EsaR pre-expression time changes this result.
+
+
+```{figure} figures/fig-01.svg
+:label: fig-01
+
+0.1 nM sensor DNA at 7 µL pre-expressed EsaR and 5 µM AHSL, single operator against dual operator.
+```

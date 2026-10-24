@@ -171,6 +171,31 @@
   #apply-btn { margin-top: 8px; width: 100%; padding: 8px 12px; font-size: 13px; }
   #empty-selection { font-size: 13px; color: var(--ink-muted); }
 
+  /* ---------- Design screen: build workbook view ---------- */
+  #design-view-toggle { margin-bottom: 14px; }
+  .workbook-actions { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; }
+  .workbook-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .workbook-tab {
+    padding: 5px 10px; font-size: 12px; border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm); background: var(--surface); color: var(--ink-secondary);
+    cursor: pointer; font: inherit;
+  }
+  .workbook-tab:hover { background: var(--surface-hover); }
+  .workbook-tab.active { background: var(--ink); color: var(--surface); font-weight: 600; }
+  #workbook-grid-wrap { overflow: auto; }
+  .workbook-grid { border-collapse: collapse; font: 12px/1.4 var(--font-mono); }
+  .workbook-grid th, .workbook-grid td {
+    border: 1px solid var(--border); padding: 4px 8px; min-width: 70px; max-width: 240px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .workbook-grid th {
+    background: var(--surface-alt); color: var(--ink-muted); font-weight: 600;
+    position: sticky; top: 0;
+  }
+  .workbook-grid th.workbook-row-label { left: 0; z-index: 1; }
+  .workbook-grid td[contenteditable="true"] { cursor: text; background: var(--surface); }
+  .workbook-grid td[contenteditable="true"]:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
+
   /* ---------- Each non-Design screen's own secondary toolbar (trailing actions + status) ---------- */
   #analyze-toolbar, #write-toolbar, #pack-toolbar, #experiments-toolbar {
     display: flex; align-items: center; gap: 10px; padding: 10px 16px; flex: none;
@@ -626,16 +651,41 @@
             <span class="note" style="margin:0;">or drag a CSV in</span>
             <button id="attach-measurement-btn" class="btn">Attach measurement</button>
           </div>
+          <div class="toolbar-group">
+            <button id="upload-workbook-btn" class="btn">Upload build workbook</button>
+            <input id="upload-workbook-input" type="file" accept=".xlsx" style="display:none" />
+            <span class="note" style="margin:0;">or drag an .xlsx in</span>
+          </div>
         </div>
-        <h1 id="experiment-title">Loading…</h1>
-        <p class="note">Click a well to select it, shift-click to extend the selection. "Apply to
-          selection" writes real changes to <code>build/platemap.csv</code> and
-          <code>build/provenance.yaml</code>, then runs the real <code>check-platemap.py</code>.
-          "New experiment" mints a UUID and writes a fresh container under
-          <code>experiments/</code> — it opens as a blank plate, since placing a well on an empty
-          plate is not this app's job, per the 2026-10-17 re-scope.</p>
-        <div id="plate-root"></div>
-        <div id="plate-drop-hint">Drop a platemap CSV to upload</div>
+        <div class="filter-group" id="design-view-toggle">
+          <button id="plate-view-btn" class="filter-pill active" type="button">Plate layout</button>
+          <button id="workbook-view-btn" class="filter-pill" type="button">Build workbook</button>
+        </div>
+        <div id="plate-view">
+          <h1 id="experiment-title">Loading…</h1>
+          <p class="note">Click a well to select it, shift-click to extend the selection. "Apply to
+            selection" writes real changes to <code>build/platemap.csv</code> and
+            <code>build/provenance.yaml</code>, then runs the real <code>check-platemap.py</code>.
+            "New experiment" mints a UUID and writes a fresh container under
+            <code>experiments/</code> — it opens as a blank plate, since placing a well on an empty
+            plate is not this app's job, per the 2026-10-17 re-scope.</p>
+          <div id="plate-root"></div>
+          <div id="plate-drop-hint">Drop a platemap CSV to upload</div>
+        </div>
+        <div id="workbook-view" style="display:none;">
+          <p class="note">The scientist's own build file, uploaded as-is. A cell can be edited here,
+            but this does not write back to the original <code>.xlsx</code> file. If a sheet is
+            already one row per well, "Use this sheet as the platemap" runs it through the same
+            check as "Upload platemap" above.</p>
+          <div class="workbook-actions">
+            <button id="promote-sheet-btn" class="btn btn-dark" type="button">Use this sheet as the platemap</button>
+            <span class="note" id="promote-sheet-status" style="margin:0;"></span>
+          </div>
+          <p class="note">Replaces the current <code>build/platemap.csv</code>.</p>
+          <div class="workbook-tabs" id="workbook-tabs"></div>
+          <p class="note" id="workbook-empty">No build workbook uploaded yet.</p>
+          <div id="workbook-grid-wrap"></div>
+        </div>
       </div>
       <div class="analyze-col-resizer" id="design-resize-side" title="Drag to resize"></div>
       <div id="side-pane">

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import csv
 import datetime
 import hashlib
@@ -53,6 +54,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+import openpyxl
 import yaml
 from claude_agent_sdk import (
     AssistantMessage,
@@ -286,6 +288,43 @@ def _write_platemap(container_dir: Path, header: list[str], rows: list[dict[str,
         writer.writerows(rows)
 
 
+def _workbook_path(container_dir: Path) -> Path:
+    return container_dir / "build" / "workbook.json"
+
+
+def _read_workbook_file(container_dir: Path) -> dict[str, Any]:
+    path = _workbook_path(container_dir)
+    if not path.is_file():
+        # No workbook uploaded yet for this container -- an empty sheet
+        # list, not a missing-file error, same as _read_platemap above.
+        return {"sheets": []}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _write_workbook_file(container_dir: Path, data: dict[str, Any]) -> None:
+    _workbook_path(container_dir).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _workbook_cell_value(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
+        return value.isoformat()
+    return str(value)
+
+
+def _workbook_from_xlsx(content: bytes) -> dict[str, Any]:
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+    except Exception as err:
+        raise HTTPException(400, f"could not parse the uploaded workbook: {err}")
+    sheets = []
+    for name in wb.sheetnames:
+        rows = [[_workbook_cell_value(v) for v in row] for row in wb[name].iter_rows(values_only=True)]
+        sheets.append({"name": name, "rows": rows})
+    return {"sheets": sheets}
+
+
 def _parse_well(well: str) -> tuple[str, int] | None:
     m = WELL_RE.match((well or "").strip())
     if not m:
@@ -443,6 +482,43 @@ def read_platemap(container: str) -> dict[str, Any]:
         "rows": rows,
         "wells": _wells_projection(rows, composition_columns),
     }
+
+
+def upload_workbook(container: str, content_base64: str) -> dict[str, Any]:
+    """A scientist's real build file, as-is: every sheet of a multi-tab
+    .xlsx, stored and shown for review and light edits, not fed into
+    check-platemap.py (which only reads CSV/TSV) or authored from scratch.
+    """
+    container_dir = _container_dir(container)
+    (container_dir / "build").mkdir(exist_ok=True)
+    try:
+        content = base64.b64decode(content_base64)
+    except (ValueError, binascii.Error) as err:
+        raise HTTPException(400, f"could not decode the uploaded workbook: {err}")
+    data = _workbook_from_xlsx(content)
+    _write_workbook_file(container_dir, data)
+    return data
+
+
+def read_workbook(container: str) -> dict[str, Any]:
+    return _read_workbook_file(_container_dir(container))
+
+
+def edit_workbook_cell(container: str, sheet: int, row: int, col: int, value: str) -> dict[str, Any]:
+    container_dir = _container_dir(container)
+    data = _read_workbook_file(container_dir)
+    sheets = data.get("sheets", [])
+    if not (0 <= sheet < len(sheets)):
+        raise HTTPException(400, f"no such sheet index: {sheet}")
+    rows = sheets[sheet]["rows"]
+    while len(rows) <= row:
+        rows.append([])
+    target_row = rows[row]
+    while len(target_row) <= col:
+        target_row.append(None)
+    target_row[col] = value
+    _write_workbook_file(container_dir, data)
+    return sheets[sheet]
 
 
 def _slugify(title: str) -> str:
@@ -1729,6 +1805,19 @@ class UploadPlatemapRequest(BaseModel):
     csv_content: str
 
 
+class UploadWorkbookRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    content_base64: str
+
+
+class WorkbookCellEditRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    sheet: int
+    row: int
+    col: int
+    value: str
+
+
 class AttachMeasurementRequest(BaseModel):
     container: str = DEFAULT_CONTAINER
     source_kind: str
@@ -1863,6 +1952,21 @@ def post_write_and_check(body: WriteAndCheckRequest) -> dict[str, Any]:
 @app.post("/api/platemap/upload")
 def post_upload_platemap(body: UploadPlatemapRequest) -> dict[str, Any]:
     return upload_platemap(body.container, body.csv_content)
+
+
+@app.get("/api/workbook")
+def get_workbook(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
+    return read_workbook(container)
+
+
+@app.post("/api/workbook/upload")
+def post_upload_workbook(body: UploadWorkbookRequest) -> dict[str, Any]:
+    return upload_workbook(body.container, body.content_base64)
+
+
+@app.post("/api/workbook/cell")
+def post_workbook_cell(body: WorkbookCellEditRequest) -> dict[str, Any]:
+    return edit_workbook_cell(body.container, body.sheet, body.row, body.col, body.value)
 
 
 @app.post("/api/measurements/attach")

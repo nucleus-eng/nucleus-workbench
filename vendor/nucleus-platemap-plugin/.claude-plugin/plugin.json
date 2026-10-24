@@ -1,0 +1,6 @@
+{
+  "name": "nucleus-platemap",
+  "displayName": "Nucleus platemap (vendored subset)",
+  "version": "0.1.0",
+  "description": "A minimal local plugin carrying only the build-platemap skill from nucleus-eng/nucleus-skills, vendored for Nucleus Bench's Design-screen assistant. Not the full nucleus marketplace."
+}

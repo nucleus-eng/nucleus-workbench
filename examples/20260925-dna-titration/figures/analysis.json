@@ -1,0 +1,11 @@
+{
+  "label": "analysis",
+  "caption": "",
+  "code": "figures/analysis.py",
+  "cdk_version": "0.6.2",
+  "platemap": {
+    "path": "build/platemap.csv",
+    "sha256": "5720d11a9481e0c36a63f3ea3590aae2fcd1e9b41835793b98b9f9fefbe2d83d"
+  },
+  "conditions_shown": []
+}

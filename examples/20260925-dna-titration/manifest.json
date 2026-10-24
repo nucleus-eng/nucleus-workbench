@@ -1,7 +1,7 @@
 {
   "manifest_version": "v0-draft",
   "id": "d3c01d1d-c35a-41e0-8211-2c67ac449754",
-  "version": 1,
+  "version": 2,
   "title": "EsaO-mNG / [EsaO]2-mNG DNA template titration +/- AHSL (EsaR fixed at highest prior dose)",
   "build_date": "2026-09-25",
   "mode": "record",
@@ -26,14 +26,29 @@
     "figures": [
       "figures/fig-01.py",
       "figures/fig-01.svg",
-      "figures/fig-01.json"
+      "figures/fig-01.json",
+      "figures/steady-state-vs-dna.py",
+      "figures/steady-state-vs-dna.svg",
+      "figures/steady-state-vs-dna.json",
+      "figures/test-entry-1.py",
+      "figures/test-entry-1.svg",
+      "figures/test-entry-1.json",
+      "figures/test-entry-3.py",
+      "figures/test-entry-3.svg",
+      "figures/test-entry-3.json",
+      "figures/test-entry-4.py",
+      "figures/test-entry-4.svg",
+      "figures/test-entry-4.json",
+      "figures/analysis.py",
+      "figures/analysis.svg",
+      "figures/analysis.json"
     ]
   },
   "status": {
     "platemap_recorded": true,
     "measurements_linked": true,
     "figures_generated": true,
-    "annotation_written": false
+    "annotation_written": true
   },
   "open_items": [
     "platemap Date column reads 2026-09-24, one day before this build's own date; not corrected, see build/provenance.yaml",
@@ -49,5 +64,8 @@
     "the ref-vs-pin path-resolution mismatch is resolved by convention, not by changing either format: .ref stays file-relative, and the app sets the subprocess cwd to the container root when it shells out to check-platemap.py",
     "hashing stays sha256 for anything this project's own format controls (measurements/*.ref); build-platemap's pins keep git hash-object because check-platemap.py itself requires it, not something this project can swap out there",
     "measurements/*.ref now carries an instrument_class (platereader or microscope) alongside the specific instrument model, feeding check-platemap.py --instrument directly, since that is what actually changes edge-well severity"
+  ],
+  "projects": [
+    "project-1"
   ]
 }

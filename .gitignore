@@ -23,6 +23,11 @@ _build/
 # container on demand; git already keeps the container's own history.
 _packs/
 
+# Disposable Analyze drafts (chat-generated or hand-edited scripts not yet
+# kept as a real figure). Same reasoning as _packs/: regenerated on demand,
+# never the record of anything.
+_drafts/
+
 .DS_Store
 .venv-cdk/
 .venv-app/
