@@ -3,14 +3,36 @@ Nucleus Bench — Context, Decisions & Open Questions.md
 wireframes/
 ROADMAP.md
 PHASE2-SCOPE.md
+PHASE3-SCOPE.md
+PHASE4-SCOPE.md
+TARGET-PRODUCT-PROFILE.md
+ANALYZE-FEEDBACK-SCOPE.md
+JUPYTER-EDITOR-SCOPE.md
 
 # Contains real author emails and unpublished editorial review notes
 test-data/
 
+# Containers created by the chunk-3 prototype's "New experiment" button.
+# examples/ stays tracked as the curated Phase 0 reference; these are scratch.
+experiments/
+
+# myst build output, regenerated on demand inside any container (chunk 1, Phase 3).
+_build/
+
+# Versioned pack snapshots (chunk 2, Phase 4). Regenerated from the live
+# container on demand; git already keeps the container's own history.
+_packs/
+
 .DS_Store
 .venv-cdk/
+.venv-app/
+__pycache__/
 
 # Local Anthropic API key for the embedded Agent SDK chat sessions (the
 # "plain local key" half of PHASE2-SCOPE.md decision 3). Set from the app's
 # own Settings modal, read by app/server.py, never committed.
 credentials.json
+
+# Personal notes-to-self from the in-app Feedback button. Not meant to ship;
+# may later feed a GitHub issue or a channel back to developers by hand.
+feedback.json
