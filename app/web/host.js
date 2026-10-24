@@ -955,11 +955,15 @@ async function main() {
   const analyzeChatInput = document.getElementById("analyze-chat-input");
   const analyzeChatSend = document.getElementById("analyze-chat-send");
   const analyzeDraftSubtitle = document.getElementById("analyze-draft-subtitle");
-  const analyzeDraftPreview = document.getElementById("analyze-draft-preview");
-  const analyzeShowCodeBtn = document.getElementById("analyze-show-code-btn");
+  const analyzeFigurePane = document.getElementById("analyze-figure-pane");
+  const analyzeCodePane = document.getElementById("analyze-code-pane");
+  const analyzeNewBtn = document.getElementById("analyze-new-btn");
+  const analyzeRunBtn = document.getElementById("analyze-run-btn");
   const analyzeKeepBtn = document.getElementById("analyze-keep-btn");
   const analyzeKeptGrid = document.getElementById("analyze-kept-grid");
   const analyzeKeptEmpty = document.getElementById("analyze-kept-empty");
+  const analyzeHistoryGrid = document.getElementById("analyze-history-grid");
+  const analyzeHistoryEmpty = document.getElementById("analyze-history-empty");
   const analyzeRecord = document.getElementById("analyze-record");
 
   let analyzeWs = null;
@@ -968,8 +972,22 @@ async function main() {
   let analyzeManifestVersion = null;
   let analyzeMode = null;
   let currentDraft = null;
-  let showingDraftCode = false;
-  let draftCodeText = null;
+  // The figure and code panes are both always visible (an IDE-style split,
+  // not a toggle), so the editor needs its own notion of what it currently
+  // shows: the text in the box right now, which history entry (if any) that
+  // text was fetched from, and -- while editorEntry is "pending" (New
+  // analysis, or a kept figure reopened to edit) -- the figure to preview
+  // above it, since currentDraft's own figure may be a different, unrelated
+  // entry at that point.
+  let editorText = null;
+  let editorEntry = null; // an entry number, "pending", or null (nothing loaded)
+  let pendingPreviewSvg = null;
+  let runOutput = null; // the last run's own stdout/stderr, shown whether it succeeded or failed
+  let runOutputIsError = false;
+  // What the next Run should save as while editorEntry is "pending" -- i.e.
+  // there is no currentDraft entry the text was loaded from to read
+  // output_name/caption/conditions_shown off of instead.
+  let pendingMeta = { output_name: "analysis", caption: "", conditions_shown: [] };
 
   function appendAnalyzeChatMsg(role, text) {
     const div = document.createElement("div");
@@ -980,25 +998,65 @@ async function main() {
     return div;
   }
 
-  function renderAnalyzeDraftPreview() {
-    analyzeDraftPreview.innerHTML = "";
-    if (!currentDraft) {
+  // Figure (top) and code (bottom) render independently now, since both are
+  // always visible side by side rather than toggled: see the editorEntry
+  // comment above for why the figure shown here isn't always currentDraft's.
+  function renderAnalyzeFigure() {
+    analyzeFigurePane.innerHTML = "";
+    const svg = editorEntry === "pending" ? pendingPreviewSvg : currentDraft ? currentDraft.svg : null;
+    if (!svg) {
       const empty = document.createElement("p");
       empty.id = "analyze-draft-empty";
-      empty.textContent = "Ask the assistant for a plot to see a draft here.";
-      analyzeDraftPreview.appendChild(empty);
-      return;
-    }
-    if (showingDraftCode && draftCodeText != null) {
-      const pre = document.createElement("pre");
-      pre.textContent = draftCodeText;
-      analyzeDraftPreview.appendChild(pre);
+      empty.textContent = "Ask the assistant for a plot, or click New analysis, to see a figure here.";
+      analyzeFigurePane.appendChild(empty);
       return;
     }
     const img = document.createElement("img");
-    img.src = `${containerUrl(currentDraft.svg)}?t=${Date.now()}`;
-    img.alt = currentDraft.caption || "Draft figure";
-    analyzeDraftPreview.appendChild(img);
+    img.src = `${containerUrl(svg)}?t=${Date.now()}`;
+    img.alt = "Figure";
+    analyzeFigurePane.appendChild(img);
+  }
+
+  // An editable script, not a read-only dump: JUPYTER-EDITOR-SCOPE.md first
+  // tried a real embedded Jupyter server here, but at the scope this screen
+  // actually needs -- one script, re-run fresh each time, no incremental
+  // kernel state -- that was a lot of process, dependency, and
+  // light-on-dark visual mismatch for what this textarea-plus-Run does with
+  // the same run_cdk_draft function chat already calls.
+  function renderAnalyzeCodeEditor() {
+    analyzeCodePane.innerHTML = "";
+    if (editorText == null) {
+      const empty = document.createElement("p");
+      empty.id = "analyze-code-empty";
+      empty.className = "note";
+      empty.textContent = "Nothing to run yet.";
+      analyzeCodePane.appendChild(empty);
+      return;
+    }
+    const textarea = document.createElement("textarea");
+    textarea.id = "analyze-code-editor";
+    textarea.value = editorText;
+    textarea.spellcheck = false;
+    analyzeCodePane.appendChild(textarea);
+    if (runOutput) {
+      // Whatever the script printed, success or failure: the backend
+      // already captures this as run_cdk_draft's own "log" field, so a
+      // plain print(cdk.__version__), or any other exploratory print,
+      // shows up here instead of being silently discarded.
+      const out = document.createElement("pre");
+      out.id = "analyze-run-output";
+      out.className = runOutputIsError ? "error" : "";
+      out.textContent = runOutput;
+      analyzeCodePane.appendChild(out);
+    }
+  }
+
+  function updateKeepButtonState() {
+    // Nothing to keep while the editor is showing a pending, not-yet-run
+    // script -- a brand new one has no entry at all, and a reopened kept
+    // figure is already kept, so either needs a successful Run first.
+    analyzeKeepBtn.disabled =
+      editorEntry === "pending" || !currentDraft || !!(currentDraft && currentDraft.kept_as);
   }
 
   function renderAnalyzeRecord() {
@@ -1054,8 +1112,28 @@ async function main() {
     for (const fig of kept) {
       const card = document.createElement("div");
       card.className = "analyze-kept-card";
-      card.title = fig.caption || fig.output_name;
-      card.addEventListener("click", () => window.open(containerUrl(fig.svg), "_blank"));
+      card.title = `${fig.caption || fig.output_name} (click to reopen its analysis)`;
+      card.addEventListener("click", async () => {
+        analyzeStatus.textContent = "Loading this figure's analysis…";
+        try {
+          const res = await fetch(containerUrl(fig.py));
+          if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+          const script = await res.text();
+          analyzeStatus.textContent = "";
+          enterCodeEditSession(
+            script,
+            {
+              output_name: fig.output_name,
+              caption: fig.caption || "",
+              conditions_shown: fig.conditions_shown || [],
+            },
+            `Editing ${fig.output_name}`,
+            fig.svg
+          );
+        } catch (err) {
+          analyzeStatus.textContent = `Could not load that figure's script: ${err.message}`;
+        }
+      });
       const img = document.createElement("img");
       img.src = containerUrl(fig.svg);
       img.alt = fig.caption || fig.output_name;
@@ -1068,6 +1146,70 @@ async function main() {
     }
   }
 
+  // Every entry but the latest: the latest one is "Draft figure," above,
+  // with its own full editor. Earlier entries, from this same back-and-forth
+  // with the assistant (or earlier manual Run clicks), stay visible here so
+  // keeping #1 does not cost the ability to also look at, or keep, #3 and
+  // #4 -- the whole reason run_cdk_draft now appends instead of overwriting.
+  function renderAnalyzeHistory(history) {
+    const earlier = history.slice(0, -1);
+    analyzeHistoryGrid.innerHTML = "";
+    analyzeHistoryEmpty.style.display = earlier.length ? "none" : "block";
+    for (const entry of earlier) {
+      const card = document.createElement("div");
+      card.className = "analyze-history-card";
+      const img = document.createElement("img");
+      img.src = containerUrl(entry.svg);
+      img.alt = entry.caption || entry.output_name;
+      img.title = entry.caption || entry.output_name;
+      card.appendChild(img);
+      const footer = document.createElement("div");
+      footer.className = "analyze-history-card-footer";
+      const label = document.createElement("div");
+      label.className = "analyze-history-card-label";
+      label.textContent = entry.output_name;
+      label.title = entry.output_name;
+      footer.appendChild(label);
+      if (entry.kept_as) {
+        const badge = document.createElement("span");
+        badge.className = "analyze-history-kept-badge";
+        badge.textContent = `Kept as ${entry.kept_as}`;
+        footer.appendChild(badge);
+      } else {
+        const keepBtn = document.createElement("button");
+        keepBtn.className = "btn btn-sm analyze-history-keep-btn";
+        keepBtn.type = "button";
+        keepBtn.textContent = "Keep";
+        keepBtn.addEventListener("click", () => keepDraftEntry(entry, keepBtn));
+        footer.appendChild(keepBtn);
+      }
+      card.appendChild(footer);
+      analyzeHistoryGrid.appendChild(card);
+    }
+  }
+
+  async function keepDraftEntry(entry, triggerBtn) {
+    if (triggerBtn) triggerBtn.disabled = true;
+    analyzeStatus.textContent = "Keeping…";
+    try {
+      await api("/api/analyze/keep", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          container: CONTAINER,
+          entry: entry.entry,
+          output_name: entry.output_name,
+          caption: entry.caption,
+        }),
+      });
+      analyzeStatus.textContent = "Kept.";
+      await loadAnalyzeState();
+    } catch (err) {
+      analyzeStatus.textContent = `Could not keep this draft: ${err.message}`;
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
   async function loadAnalyzeState() {
     analyzeStatus.textContent = "Loading…";
     try {
@@ -1075,15 +1217,41 @@ async function main() {
       analyzeExperimentId = state.id;
       analyzeManifestVersion = state.manifest_version;
       analyzeMode = state.mode;
-      currentDraft = state.draft;
-      showingDraftCode = false;
-      draftCodeText = null;
-      analyzeShowCodeBtn.disabled = !currentDraft;
-      analyzeShowCodeBtn.textContent = "Show code";
-      analyzeKeepBtn.disabled = !currentDraft;
-      analyzeDraftSubtitle.textContent = currentDraft ? "Not saved yet" : "";
-      renderAnalyzeDraftPreview();
+      // The latest entry is "Draft figure," with its own editor; anything
+      // earlier shows in the history grid below instead (renderAnalyzeHistory).
+      const history = state.history || [];
+      currentDraft = history.length ? history[history.length - 1] : null;
+      // A pending, not-yet-run edit session (New analysis, or a reopened
+      // kept figure) owns the editor until it is run -- any other reload
+      // (a fresh chat-written draft, a Keep) refreshes the editor from the
+      // server's own copy of whatever is now the current entry instead.
+      if (editorEntry !== "pending") {
+        if (currentDraft && editorEntry !== currentDraft.entry) {
+          const res = await fetch(containerUrl(currentDraft.py));
+          editorText = res.ok ? await res.text() : "(could not load the script)";
+          editorEntry = currentDraft.entry;
+          runOutput = null;
+        } else if (!currentDraft) {
+          editorText = null;
+          editorEntry = null;
+          runOutput = null;
+        }
+      }
+      analyzeRunBtn.disabled = editorText == null;
+      updateKeepButtonState();
+      // A pending edit session already has its own, more specific subtitle
+      // (set by enterCodeEditSession), unrelated to currentDraft's own
+      // status -- leave it alone rather than stomping it with "Kept as X"
+      // for some other entry entirely.
+      if (editorEntry !== "pending") {
+        analyzeDraftSubtitle.textContent = currentDraft
+          ? (currentDraft.kept_as ? `Kept as ${currentDraft.kept_as}` : "Not saved yet")
+          : "";
+      }
+      renderAnalyzeFigure();
+      renderAnalyzeCodeEditor();
       renderAnalyzeRecord();
+      renderAnalyzeHistory(history);
       renderAnalyzeKept(state.kept);
       analyzeStatus.textContent = "";
     } catch (err) {
@@ -1138,45 +1306,200 @@ async function main() {
     analyzeWs.send(text);
   });
 
-  analyzeShowCodeBtn.addEventListener("click", async () => {
-    if (!currentDraft) return;
-    if (showingDraftCode) {
-      showingDraftCode = false;
-      analyzeShowCodeBtn.textContent = "Show code";
-      renderAnalyzeDraftPreview();
-      return;
+  // Shared by New analysis and "reopen a kept figure": both land on the same
+  // pending code-edit state with nothing run yet in this session, differing
+  // only in which script, output_name/caption/conditions_shown, and preview
+  // figure (a kept figure's own; nothing yet for a brand new script) they
+  // start from.
+  function enterCodeEditSession(script, meta, subtitle, previewSvg = null) {
+    pendingMeta = meta;
+    editorText = script;
+    editorEntry = "pending";
+    pendingPreviewSvg = previewSvg;
+    runOutput = null;
+    analyzeDraftSubtitle.textContent = subtitle;
+    analyzeRunBtn.disabled = false;
+    updateKeepButtonState();
+    renderAnalyzeFigure();
+    renderAnalyzeCodeEditor();
+  }
+
+  analyzeNewBtn.addEventListener("click", async () => {
+    analyzeStatus.textContent = "Loading a starting script…";
+    try {
+      const result = await api(
+        `/api/analyze/template?container=${encodeURIComponent(CONTAINER)}`
+      );
+      analyzeStatus.textContent = "";
+      enterCodeEditSession(
+        result.script,
+        { output_name: "analysis", caption: "", conditions_shown: [] },
+        "Not run yet"
+      );
+    } catch (err) {
+      analyzeStatus.textContent = `Could not load a starting script: ${err.message}`;
     }
-    if (draftCodeText == null) {
-      const res = await fetch(containerUrl(currentDraft.py));
-      draftCodeText = res.ok ? await res.text() : "(could not load the script)";
-    }
-    showingDraftCode = true;
-    analyzeShowCodeBtn.textContent = "Show figure";
-    renderAnalyzeDraftPreview();
   });
 
-  analyzeKeepBtn.addEventListener("click", async () => {
-    if (!currentDraft) return;
-    analyzeKeepBtn.disabled = true;
-    analyzeStatus.textContent = "Keeping…";
-    const captionInput = document.getElementById("analyze-caption-input");
+  analyzeRunBtn.addEventListener("click", async () => {
+    if (editorText == null) return;
+    // Whatever meta this attempt is targeting -- the entry already loaded,
+    // or a pending session's own (New analysis' default, or a reopened kept
+    // figure's real name) -- save it as pendingMeta regardless of outcome,
+    // so a retry after a failed run keeps targeting the same name instead of
+    // silently falling back to the "New analysis" default.
+    const meta = editorEntry === "pending" ? pendingMeta : currentDraft;
+    pendingMeta = {
+      output_name: meta.output_name,
+      caption: meta.caption,
+      conditions_shown: meta.conditions_shown,
+    };
+    const script = document.getElementById("analyze-code-editor").value;
+    analyzeRunBtn.disabled = true;
+    analyzeStatus.textContent = "Running…";
     try {
-      await api("/api/analyze/keep", {
+      const result = await api("/api/analyze/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          container: CONTAINER,
-          output_name: currentDraft.output_name,
-          caption: captionInput ? captionInput.value : currentDraft.caption,
-        }),
+        body: JSON.stringify({ container: CONTAINER, script, ...pendingMeta }),
       });
-      analyzeStatus.textContent = "Kept.";
+      analyzeStatus.textContent = "";
+      const output = result.ok
+        ? (result.log || "(no output)")
+        : [result.error, result.log].filter(Boolean).join("\n\n");
+      const isError = !result.ok;
+      // A successful run always adds a new numbered entry now (run_cdk_draft
+      // never overwrites one in place). Forcing "pending" here skips
+      // loadAnalyzeState's own auto-refetch (it would just be overwritten
+      // below anyway), so the in-progress script and its own fresh output
+      // are never lost to a reload, win or lose.
+      editorEntry = "pending";
       await loadAnalyzeState();
+      editorText = script;
+      editorEntry = result.ok && currentDraft ? currentDraft.entry : "pending";
+      runOutput = output;
+      runOutputIsError = isError;
+      // loadAnalyzeState's own subtitle update was skipped above (forcing
+      // "pending" skips it too, same as the auto-refetch), so a successful
+      // run needs it set explicitly here; a failed one leaves whatever
+      // subtitle this pending session already had ("Not run yet", "Editing
+      // X"), which is still accurate -- nothing new was actually saved.
+      if (result.ok && currentDraft) {
+        analyzeDraftSubtitle.textContent = currentDraft.kept_as
+          ? `Kept as ${currentDraft.kept_as}`
+          : "Not saved yet";
+      }
+      updateKeepButtonState();
+      renderAnalyzeFigure();
+      renderAnalyzeCodeEditor();
     } catch (err) {
-      analyzeStatus.textContent = `Could not keep the draft: ${err.message}`;
-      analyzeKeepBtn.disabled = false;
+      analyzeStatus.textContent = `Run failed: ${err.message}`;
+    } finally {
+      analyzeRunBtn.disabled = false;
     }
   });
+
+  analyzeKeepBtn.addEventListener("click", () => {
+    if (!currentDraft) return;
+    const captionInput = document.getElementById("analyze-caption-input");
+    keepDraftEntry(
+      {
+        entry: currentDraft.entry,
+        output_name: currentDraft.output_name,
+        caption: captionInput ? captionInput.value : currentDraft.caption,
+      },
+      analyzeKeepBtn
+    );
+  });
+
+  // Shared by Analyze's three-column layout (metadata+galleries | chat |
+  // figure-over-code) and Design's three-column layout (chat | plate widget
+  // | selection+checker), both drag-resizable per the user's own request to
+  // be able to tune column widths. Each handle drags one adjacent element's
+  // explicit width/height; the column that fills remaining space
+  // (#analyze-main, #plate-pane) never needs an explicit, stored size.
+  // `reverse` is for a handle whose target sits to its right/below rather
+  // than its left/above (e.g. #design-resize-side, before #side-pane): there,
+  // dragging right/down must shrink the target instead of growing it.
+  function makeResizable(handle, target, axis, storageKey, min, max, reverse = false) {
+    const prop = axis === "x" ? "width" : "height";
+    try {
+      const stored = Number(localStorage.getItem(storageKey));
+      if (stored) target.style[prop] = `${Math.max(min, Math.min(max, stored))}px`;
+    } catch {
+      // Private browsing or blocked storage: fall back to the CSS default.
+    }
+    let dragging = false;
+    let startPos = 0;
+    let startSize = 0;
+    handle.addEventListener("mousedown", (event) => {
+      dragging = true;
+      startPos = axis === "x" ? event.clientX : event.clientY;
+      startSize = axis === "x" ? target.getBoundingClientRect().width : target.getBoundingClientRect().height;
+      handle.classList.add("dragging");
+      document.body.style.cursor = axis === "x" ? "col-resize" : "row-resize";
+      event.preventDefault();
+    });
+    window.addEventListener("mousemove", (event) => {
+      if (!dragging) return;
+      const pos = axis === "x" ? event.clientX : event.clientY;
+      const delta = reverse ? startPos - pos : pos - startPos;
+      const size = Math.max(min, Math.min(max, startSize + delta));
+      target.style[prop] = `${size}px`;
+    });
+    window.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      handle.classList.remove("dragging");
+      document.body.style.cursor = "";
+      try {
+        localStorage.setItem(storageKey, target.style[prop].replace("px", ""));
+      } catch {
+        // Nothing to persist to; the resize still applies for this session.
+      }
+    });
+  }
+  makeResizable(
+    document.getElementById("analyze-resize-side"),
+    document.getElementById("analyze-side"),
+    "x",
+    "analyze-col-side-width",
+    200,
+    600
+  );
+  makeResizable(
+    document.getElementById("analyze-resize-chat"),
+    document.getElementById("analyze-chat-pane"),
+    "x",
+    "analyze-col-chat-width",
+    220,
+    700
+  );
+  makeResizable(
+    document.getElementById("analyze-resize-row"),
+    analyzeFigurePane,
+    "y",
+    "analyze-row-figure-height",
+    120,
+    800
+  );
+  makeResizable(
+    document.getElementById("design-resize-chat"),
+    document.getElementById("chat-pane"),
+    "x",
+    "design-col-chat-width",
+    200,
+    600
+  );
+  makeResizable(
+    document.getElementById("design-resize-side"),
+    document.getElementById("side-pane"),
+    "x",
+    "design-col-side-width",
+    220,
+    700,
+    true
+  );
 
   const initial = await api(`/api/platemap?container=${encodeURIComponent(CONTAINER)}`);
 
@@ -1602,6 +1925,67 @@ async function main() {
       settingsStatus.className = "error";
     } finally {
       settingsRemoveBtn.disabled = false;
+    }
+  });
+
+  // Feedback: a corner note-to-self, stored locally only (feedback.json at
+  // the repo root), nothing sent anywhere yet. Deliberately screen-agnostic
+  // -- not tied to Analyze's own draft/iteration history -- per the user's
+  // own ask for a general "type a message about something I want" button.
+  const feedbackBtn = document.getElementById("feedback-btn");
+  const feedbackOverlay = document.getElementById("feedback-overlay");
+  const feedbackPositiveBtn = document.getElementById("feedback-positive-btn");
+  const feedbackNegativeBtn = document.getElementById("feedback-negative-btn");
+  const feedbackText = document.getElementById("feedback-text");
+  const feedbackSaveBtn = document.getElementById("feedback-save-btn");
+  const feedbackStatus = document.getElementById("feedback-status");
+  const feedbackCloseBtn = document.getElementById("feedback-close-btn");
+  let feedbackSentiment = null;
+
+  function setFeedbackSentiment(value) {
+    feedbackSentiment = feedbackSentiment === value ? null : value;
+    feedbackPositiveBtn.classList.toggle("selected", feedbackSentiment === "positive");
+    feedbackNegativeBtn.classList.toggle("selected", feedbackSentiment === "negative");
+  }
+
+  feedbackBtn.addEventListener("click", () => {
+    feedbackOverlay.classList.add("open");
+    feedbackText.value = "";
+    feedbackStatus.textContent = "";
+    feedbackStatus.className = "";
+    setFeedbackSentiment(null);
+  });
+  feedbackCloseBtn.addEventListener("click", () => feedbackOverlay.classList.remove("open"));
+  feedbackPositiveBtn.addEventListener("click", () => setFeedbackSentiment("positive"));
+  feedbackNegativeBtn.addEventListener("click", () => setFeedbackSentiment("negative"));
+
+  feedbackSaveBtn.addEventListener("click", async () => {
+    const text = feedbackText.value.trim();
+    if (!text) {
+      feedbackStatus.textContent = "Type a message first.";
+      feedbackStatus.className = "error";
+      return;
+    }
+    feedbackSaveBtn.disabled = true;
+    try {
+      await api("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          sentiment: feedbackSentiment,
+          screen: document.querySelector(".screen.active")?.id ?? null,
+          container: CONTAINER,
+        }),
+      });
+      feedbackStatus.textContent = "Saved.";
+      feedbackStatus.className = "success";
+      feedbackText.value = "";
+    } catch (err) {
+      feedbackStatus.textContent = `Save failed: ${err.message}`;
+      feedbackStatus.className = "error";
+    } finally {
+      feedbackSaveBtn.disabled = false;
     }
   });
 

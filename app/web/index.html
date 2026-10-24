@@ -78,8 +78,8 @@
 
   /* ---------- Design screen: chat pane ---------- */
   #chat-pane {
-    border-right: 1px solid var(--border); padding: 16px; display: flex; flex-direction: column;
-    gap: 8px; min-height: 0; background: var(--surface-alt);
+    width: 300px; flex: none; border-right: 1px solid var(--border); padding: 16px;
+    display: flex; flex-direction: column; gap: 8px; min-height: 0; background: var(--surface-alt);
   }
   #chat-log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
   .chat-msg { font-size: 13px; line-height: 1.45; }
@@ -95,7 +95,7 @@
   .chat-send { font-size: 13px; padding: 7px 14px; }
 
   /* ---------- Design screen: plate pane + toolbar ---------- */
-  #plate-pane { padding: 16px 20px; overflow: auto; position: relative; }
+  #plate-pane { flex: 1; min-width: 240px; padding: 16px 20px; overflow: auto; position: relative; }
   #plate-pane.drag-over { background: color-mix(in srgb, var(--accent) 6%, var(--surface)); }
   #plate-drop-hint {
     display: none; position: absolute; inset: 10px; border: 2px dashed var(--accent);
@@ -142,7 +142,11 @@
   #screens { flex: 1; min-height: 0; position: relative; }
   .screen { display: none; position: absolute; inset: 0; flex-direction: column; min-height: 0; }
   .screen.active { display: flex; }
-  #design-screen.active { display: grid; grid-template-columns: 300px 1fr 340px; }
+  /* Three resizable columns (chat, plate widget, selection+checker), same
+     drag-resizable IDE-style pattern as the Analyze screen: #chat-pane and
+     #side-pane carry an explicit, draggable width; #plate-pane fills
+     whatever space is left. */
+  #design-screen.active { flex-direction: row; }
 
   /* Design's own secondary toolbar: setup actions that only make sense here. */
   #design-toolbar {
@@ -152,7 +156,7 @@
 
   /* ---------- Design screen: side pane ---------- */
   #side-pane {
-    border-left: 1px solid var(--border); padding: 16px; overflow-y: auto;
+    width: 340px; flex: none; border-left: 1px solid var(--border); padding: 16px; overflow-y: auto;
     display: flex; flex-direction: column; gap: 20px; background: var(--surface-alt);
   }
   .side-section { display: flex; flex-direction: column; gap: 10px; }
@@ -353,49 +357,96 @@
   #write-preview-frame { flex: 1; border: none; width: 100%; }
 
   /* ---------- Analyze screen ---------- */
-  #analyze-body { flex: 1; display: grid; grid-template-columns: 280px 1fr 300px; min-height: 0; }
+  /* Three resizable columns (left metadata/galleries, center chat, right
+     figure-over-code), modeled on an IDE-style layout per the user's own
+     request -- #analyze-side and #analyze-chat-pane carry an explicit,
+     draggable width; #analyze-main fills whatever space is left. */
+  #analyze-body { flex: 1; display: flex; min-height: 0; }
+  #analyze-col-resizer, .analyze-col-resizer {
+    width: 5px; flex: none; cursor: col-resize; background: var(--border);
+  }
+  .analyze-col-resizer:hover, .analyze-col-resizer.dragging { background: var(--border-strong); }
+  #analyze-side {
+    width: 300px; flex: none; border-right: 1px solid var(--border); padding: 16px;
+    overflow-y: auto; background: var(--surface-alt); display: flex; flex-direction: column; gap: 22px;
+  }
+  .analyze-side-section { display: flex; flex-direction: column; }
   #analyze-chat-pane {
-    border-right: 1px solid var(--border); padding: 16px; display: flex; flex-direction: column;
+    width: 320px; flex: none; padding: 16px; display: flex; flex-direction: column;
     gap: 8px; min-height: 0; background: var(--surface-alt);
   }
   #analyze-chat-log {
     flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0;
   }
-  #analyze-main { padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 26px; }
+  #analyze-main {
+    flex: 1; min-width: 240px; padding: 20px; display: flex; flex-direction: column; min-height: 0;
+  }
   .analyze-draft-header {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px;
+    flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 14px;
   }
   .analyze-draft-title { font-size: 13px; font-weight: 650; }
   .analyze-draft-subtitle { font-size: 11px; color: var(--ink-muted); margin-left: 6px; font-weight: 500; }
   .analyze-draft-actions { display: flex; gap: 8px; }
-  #analyze-draft-preview {
-    border: 1px solid var(--border); border-radius: var(--radius-md); min-height: 260px;
-    display: flex; align-items: center; justify-content: center; background: var(--surface-alt);
-    overflow: auto; padding: 12px;
+  /* Figure on top, code below, both visible together (not a toggle anymore)
+     so a scientist can see what a script produced while still editing it. */
+  #analyze-figure-pane {
+    flex: none; height: 300px; min-height: 120px; border: 1px solid var(--border);
+    border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center;
+    background: var(--surface-alt); overflow: auto; padding: 12px;
   }
-  #analyze-draft-preview img { max-width: 100%; }
-  #analyze-draft-preview pre {
-    width: 100%; margin: 0; font: 12px/1.5 var(--font-mono); white-space: pre-wrap; text-align: left;
-  }
+  #analyze-figure-pane img { max-width: 100%; max-height: 100%; }
   #analyze-draft-empty { font-size: 13px; color: var(--ink-muted); text-align: center; }
+  .analyze-row-resizer, #analyze-resize-row {
+    height: 5px; flex: none; cursor: row-resize; background: var(--border); margin: 10px 0;
+  }
+  .analyze-row-resizer:hover, .analyze-row-resizer.dragging { background: var(--border-strong); }
+  #analyze-code-pane { flex: 1; min-height: 60px; display: flex; flex-direction: column; gap: 8px; }
+  #analyze-code-empty { font-size: 13px; color: var(--ink-muted); }
+  #analyze-code-editor {
+    flex: 1; min-height: 0; width: 100%; resize: none; font: 12px/1.5 var(--font-mono);
+    padding: 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface); color: inherit;
+  }
+  #analyze-run-output {
+    flex: none; width: 100%; margin: 0; font: 11.5px/1.5 var(--font-mono); white-space: pre-wrap;
+    text-align: left; color: var(--ink-secondary); max-height: 160px; overflow-y: auto;
+    padding: 8px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--surface-alt);
+  }
+  #analyze-run-output.error { color: var(--danger); border-color: var(--danger); }
   .analyze-kept-title {
     font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em;
     color: var(--ink-muted); margin: 0 0 10px;
   }
-  #analyze-kept-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 14px; }
+  #analyze-kept-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
   .analyze-kept-card {
     border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden;
-    cursor: pointer; background: var(--surface-alt);
+    cursor: pointer; background: var(--surface);
   }
   .analyze-kept-card:hover { border-color: var(--border-strong); }
   .analyze-kept-card img {
-    width: 100%; height: 100px; object-fit: contain; background: var(--surface); display: block;
+    width: 100%; height: 72px; object-fit: contain; background: var(--surface); display: block;
   }
-  .analyze-kept-card-label { font-size: 11px; padding: 6px 8px; color: var(--ink-secondary); }
-  #analyze-record {
-    border-left: 1px solid var(--border); padding: 16px; overflow-y: auto; background: var(--surface-alt);
-    display: flex; flex-direction: column; gap: 14px;
+  .analyze-kept-card-label { font-size: 11px; padding: 5px 7px; color: var(--ink-secondary); }
+  #analyze-history-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
+  .analyze-history-card {
+    border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden;
+    background: var(--surface); display: flex; flex-direction: column;
   }
+  .analyze-history-card img {
+    width: 100%; height: 72px; object-fit: contain; background: var(--surface); display: block;
+  }
+  .analyze-history-card-footer {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 7px;
+  }
+  .analyze-history-card-label {
+    font-size: 11px; color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis;
+    white-space: nowrap; min-width: 0;
+  }
+  .analyze-history-kept-badge { font-size: 10px; font-weight: 650; color: var(--success); flex: none; }
+  .analyze-history-keep-btn { flex: none; }
+  #analyze-record { display: flex; flex-direction: column; gap: 14px; }
   .record-row { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
   .record-row label {
     font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
@@ -498,6 +549,35 @@
     font: inherit; font-size: 12px; font-weight: 600; color: var(--accent);
     background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline;
   }
+
+  /* ---------- Feedback modal: a corner note-to-self, stored locally ---------- */
+  #feedback-overlay {
+    position: fixed; inset: 0; background: rgba(10, 10, 9, 0.45); z-index: 20;
+    display: none; align-items: center; justify-content: center;
+  }
+  #feedback-overlay.open { display: flex; }
+  #feedback-panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    padding: 22px; width: 400px; box-shadow: var(--shadow-md);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  #feedback-panel h2 {
+    font-size: 14px; font-weight: 650; text-transform: none; letter-spacing: normal;
+    color: var(--ink); margin: 0;
+  }
+  #feedback-sentiment-row { display: flex; gap: 8px; }
+  #feedback-sentiment-row .btn { flex: 1; }
+  #feedback-sentiment-row .btn.selected {
+    background: var(--accent); border-color: var(--accent); color: var(--accent-ink);
+  }
+  #feedback-text {
+    font: inherit; font-size: 13px; resize: vertical; min-height: 90px; padding: 7px 9px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface);
+    color: inherit;
+  }
+  #feedback-status { font-size: 12px; color: var(--ink-secondary); min-height: 1.4em; }
+  #feedback-status.error { color: var(--danger); }
+  #feedback-status.success { color: var(--success); }
 </style>
 </head>
 <body>
@@ -518,6 +598,7 @@
       <button id="nav-pack-btn" class="btn" data-screen="pack">Pack &amp; push</button>
     </div>
     <span class="container-label" id="container-label"></span>
+    <button id="feedback-btn" class="btn" type="button">Feedback</button>
     <button id="settings-btn" class="btn" type="button">Settings</button>
   </div>
   <div id="screens">
@@ -536,6 +617,7 @@
           <button id="chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
         </form>
       </div>
+      <div class="analyze-col-resizer" id="design-resize-chat" title="Drag to resize"></div>
       <div id="plate-pane">
         <div id="design-toolbar">
           <div class="toolbar-group">
@@ -555,6 +637,7 @@
         <div id="plate-root"></div>
         <div id="plate-drop-hint">Drop a platemap CSV to upload</div>
       </div>
+      <div class="analyze-col-resizer" id="design-resize-side" title="Drag to resize"></div>
       <div id="side-pane">
         <div class="side-section">
           <h2>Selected wells</h2>
@@ -573,6 +656,22 @@
         <span id="analyze-status"></span>
       </div>
       <div id="analyze-body">
+        <div id="analyze-side">
+          <div id="analyze-record">
+            <p id="analyze-record-empty">No draft yet. Ask the assistant for a plot.</p>
+          </div>
+          <div class="analyze-side-section">
+            <p class="analyze-kept-title">Earlier drafts, this session</p>
+            <div id="analyze-history-grid"></div>
+            <p class="note" id="analyze-history-empty" style="margin-top:8px;">Nothing earlier yet.</p>
+          </div>
+          <div class="analyze-side-section">
+            <p class="analyze-kept-title">Kept figures</p>
+            <div id="analyze-kept-grid"></div>
+            <p class="note" id="analyze-kept-empty" style="margin-top:8px;">None kept yet.</p>
+          </div>
+        </div>
+        <div class="analyze-col-resizer" id="analyze-resize-side" title="Drag to resize"></div>
         <div id="analyze-chat-pane">
           <p class="note" style="margin:0 0 8px;">Ask for a plot from this experiment's platemap
             and measurement data. Every request replaces the draft below &mdash; nothing is saved
@@ -585,30 +684,26 @@
             <button id="analyze-chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
           </form>
         </div>
+        <div class="analyze-col-resizer" id="analyze-resize-chat" title="Drag to resize"></div>
         <div id="analyze-main">
-          <div>
-            <div class="analyze-draft-header">
-              <div>
-                <span class="analyze-draft-title">Draft figure</span>
-                <span class="analyze-draft-subtitle" id="analyze-draft-subtitle">Not saved yet</span>
-              </div>
-              <div class="analyze-draft-actions">
-                <button id="analyze-show-code-btn" class="btn" disabled>Show code</button>
-                <button id="analyze-keep-btn" class="btn btn-dark" disabled>Keep figure</button>
-              </div>
+          <div class="analyze-draft-header">
+            <div>
+              <span class="analyze-draft-title">Draft figure</span>
+              <span class="analyze-draft-subtitle" id="analyze-draft-subtitle">Not saved yet</span>
             </div>
-            <div id="analyze-draft-preview">
-              <p id="analyze-draft-empty">Ask the assistant for a plot to see a draft here.</p>
+            <div class="analyze-draft-actions">
+              <button id="analyze-new-btn" class="btn" type="button">New analysis</button>
+              <button id="analyze-run-btn" class="btn" disabled>Run</button>
+              <button id="analyze-keep-btn" class="btn btn-dark" disabled>Keep figure</button>
             </div>
           </div>
-          <div>
-            <p class="analyze-kept-title">Kept figures</p>
-            <div id="analyze-kept-grid"></div>
-            <p class="note" id="analyze-kept-empty" style="margin-top:8px;">None kept yet.</p>
+          <div id="analyze-figure-pane">
+            <p id="analyze-draft-empty">Ask the assistant for a plot, or click New analysis, to see a figure here.</p>
           </div>
-        </div>
-        <div id="analyze-record">
-          <p id="analyze-record-empty">No draft yet. Ask the assistant for a plot.</p>
+          <div class="analyze-row-resizer" id="analyze-resize-row" title="Drag to resize"></div>
+          <div id="analyze-code-pane">
+            <p id="analyze-code-empty" class="note">Nothing to run yet.</p>
+          </div>
         </div>
       </div>
     </div>
@@ -827,6 +922,21 @@
       </div>
       <div id="settings-status"></div>
       <button id="settings-close-btn" class="btn btn-quiet" type="button">Close</button>
+    </div>
+  </div>
+  <div id="feedback-overlay">
+    <div id="feedback-panel">
+      <h2>Send feedback</h2>
+      <p class="note" style="margin:0;">Stored locally, in <code>feedback.json</code> at the repo
+        root. Nothing is sent anywhere yet.</p>
+      <div id="feedback-sentiment-row">
+        <button id="feedback-positive-btn" class="btn" type="button" data-sentiment="positive">Working for me</button>
+        <button id="feedback-negative-btn" class="btn" type="button" data-sentiment="negative">Not working for me</button>
+      </div>
+      <textarea id="feedback-text" placeholder="What's working, what isn't, what you'd want next"></textarea>
+      <button id="feedback-save-btn" class="btn btn-primary" type="button">Save</button>
+      <div id="feedback-status"></div>
+      <button id="feedback-close-btn" class="btn btn-quiet" type="button">Close</button>
     </div>
   </div>
   <script type="module" src="./host.js"></script>

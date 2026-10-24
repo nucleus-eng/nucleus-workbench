@@ -164,6 +164,53 @@ def _require_anthropic_key() -> str:
     return key
 
 
+# A corner "Feedback" button, scoped deliberately small for its first pass:
+# a free-text note plus an optional thumbs up/down, stored locally only.
+# ANALYZE-FEEDBACK-SCOPE.md's own feedback half is superseded by this
+# simpler, screen-agnostic shape -- the user asked for a general note-taking
+# button, not one tied to a single CDK draft's own iteration history. Stored
+# at the repo root like projects.json, gitignored like credentials.json,
+# since this is personal notes-to-self, not something meant to ship. The
+# user's own stated path for this to grow later (a GitHub issue, or a
+# channel back to developers once this app has more than one user) is
+# explicitly future work, not built here.
+FEEDBACK_PATH = REPO_ROOT / "feedback.json"
+
+
+def _read_feedback() -> list[dict[str, Any]]:
+    if not FEEDBACK_PATH.is_file():
+        return []
+    return json.loads(FEEDBACK_PATH.read_text(encoding="utf-8"))
+
+
+def _write_feedback(entries: list[dict[str, Any]]) -> None:
+    FEEDBACK_PATH.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+
+
+def add_feedback(
+    text: str, sentiment: str | None, screen: str | None, container: str | None
+) -> dict[str, Any]:
+    text = text.strip()
+    if not text:
+        raise HTTPException(400, "Enter a message first.")
+    entry = {
+        "id": str(uuid.uuid4()),
+        "text": text,
+        "sentiment": sentiment if sentiment in ("positive", "negative") else None,
+        "screen": screen,
+        "container": container,
+        "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+    }
+    entries = _read_feedback()
+    entries.append(entry)
+    _write_feedback(entries)
+    return entry
+
+
+def list_feedback() -> list[dict[str, Any]]:
+    return _read_feedback()
+
+
 WELL_RE = re.compile(r"^([A-Pa-p])0?(\d{1,2})$")
 # Matches a well-shaped token in a checker message, e.g. "A1" or "P24", so a
 # finding can be attributed to every well it mentions. This is a pattern
@@ -932,13 +979,28 @@ def build_preview(container: str) -> dict[str, Any]:
 CDK_PYTHON = REPO_ROOT / ".venv-cdk" / "bin" / "python3"
 CDK_TIMEOUT = 180  # CDK's own imports (torch, imaging libraries) are not fast to load
 
+CDK_API_GUIDANCE = (
+    "Before writing plotting or statistics code by hand, check nucleus-cdk's own API for a "
+    "higher-level method that already does it: PlateReaderData.plot() is a format-aware one-liner "
+    "for a quick view (kinetic data defaults to a Time line plot, aggregating replicate wells to "
+    "mean with a 95% CI); fit_kinetics() fits each well's own kinetic curve and returns a Kinetics "
+    "object, whose summary property is a dataframe of per-well fitted parameters (e.g. Steady "
+    "State) and whose plot_response(x, y, hue=...) draws a response-vs-dose plot directly -- this "
+    "is almost always the right tool for an endpoint or dose-response figure, not a hand-rolled "
+    "groupby and errorbar plot; ratio(), normalize(), standardize(), and blank() cover common "
+    "read-level transforms. An existing script under figures/ may predate this and hand-roll its "
+    "own seaborn or matplotlib plotting code -- read it for the data-loading pattern "
+    "(load_platereader_data, the .ref file, the platemap), not as a model for the analysis or "
+    "plotting code itself. When unsure what nucleus-cdk exposes, read its own installed source "
+    "directly rather than reimplementing something it may already do."
+)
+
 WRITE_SYSTEM_PROMPT = (
     "You are Nucleus Bench's Write-screen assistant. You have two jobs. First, draft the "
     "experiment's narrative text (Aim, What we did, Observations, Next) from its own data when "
     "asked, as plain prose the scientist copies into their own annotation by hand. Second, "
     "generate a figure, or a variant of one, a relabeling, a subset by condition, a downsample, "
-    "with the run_cdk_analysis tool. When figures/fig-NN.py already exists, read it first and "
-    "adapt its pattern rather than starting from nothing. Every figure is saved as a real, "
+    "with the run_cdk_analysis tool. " + CDK_API_GUIDANCE + " Every figure is saved as a real, "
     "rerunnable script, never only shown as output, since that is this project's own rule for "
     "keeping analysis auditable. You have no way to write experiment.md yourself. Only "
     "run_cdk_analysis writes files, and only inside figures/."
@@ -974,6 +1036,11 @@ def _run_cdk_script_file(script_path: Path, cwd: Path, svg_path: Path) -> dict[s
             "ok": False,
             "error": f"no CDK interpreter at {CDK_PYTHON}. Install nucleus-cdk into .venv-cdk first.",
         }
+    # Deleted up front, not just checked for afterward: a script that saves
+    # to the wrong path, or that errors before its own savefig call, would
+    # otherwise leave a stale SVG from an earlier successful run sitting at
+    # this exact path, and the check below would wrongly call that success.
+    svg_path.unlink(missing_ok=True)
     try:
         result = subprocess.run(
             [str(CDK_PYTHON), str(script_path)],
@@ -1044,27 +1111,76 @@ def run_cdk_script(
 # Analyze screen (added 2026-10-19, a confirmed scope addition past this
 # MVP's original three-screen boundary -- the user asked directly, after
 # seeing wireframe 4, and chose the full draft/keep workflow when offered a
-# lighter alternative). A draft never touches figures/ or the manifest: it
-# always overwrites the one file under _drafts/, so there is exactly one
-# draft at a time, matching the wireframe's own "Draft figure -- Not saved
-# yet" framing. Keeping a draft (keep_draft_figure, below) promotes it to a
-# real, permanent figure through the exact same run_cdk_script path Write's
-# own "Generate figure" already uses, so a figure kept here is no different
-# from one Write generates -- both show up in Write's block panel and in
-# Pack & share's container contents.
+# lighter alternative). A draft never touches figures/ or the manifest on
+# its own. Each one lands as its own numbered entry under _drafts/ (a later
+# addition, 2026-10-23: the single-slot design this started as only ever
+# kept one draft at a time, overwritten by the next; the user asked for a
+# real sequence instead, several drafts in a row, kept selectively, closer
+# to running a few notebook cells than overwriting one). Keeping a draft
+# (keep_draft_entry, below) promotes it to a real, permanent figure through
+# the exact same run_cdk_script path Write's own "Generate figure" already
+# uses, so a figure kept here is no different from one Write generates --
+# both show up in Write's block panel and in Pack & share's container
+# contents.
 DRAFTS_DIRNAME = "_drafts"
+# Matches a numbered entry's own json sidecar, draft-<n>.json, so the next
+# entry number can be found by scanning the directory rather than tracking a
+# counter anywhere -- the same reasoning pack_container already uses its own
+# manifest field for, except a draft has no manifest field of its own to
+# hold it, and these numbers never need to survive a container restart.
+DRAFT_ENTRY_RE = re.compile(r"^draft-(\d+)\.json$")
+
+
+def _next_draft_entry(drafts_dir: Path) -> int:
+    if not drafts_dir.is_dir():
+        return 1
+    numbers = [
+        int(m.group(1)) for p in drafts_dir.glob("draft-*.json") if (m := DRAFT_ENTRY_RE.match(p.name))
+    ]
+    return max(numbers, default=0) + 1
 
 
 def run_cdk_draft(
     container: str, script: str, output_name: str, caption: str, conditions_shown: list[str]
 ) -> dict[str, Any]:
+    """Every call appends a new numbered entry (draft-<n>.py/.svg/.json)
+    rather than overwriting one fixed slot, so a scientist can generate
+    several figures in a row, look back at any of them, and keep whichever
+    ones turn out useful, the way a few cells in a notebook would work.
+    Nothing here is ever deleted on its own; see keep_draft_entry below for
+    the one thing that reads an entry back out.
+    """
     container_dir = _container_dir(container)
     drafts_dir = container_dir / DRAFTS_DIRNAME
     drafts_dir.mkdir(exist_ok=True)
+    entry = _next_draft_entry(drafts_dir)
 
-    script_path = drafts_dir / "draft.py"
-    script_path.write_text(script, encoding="utf-8")
-    svg_path = drafts_dir / "draft.svg"
+    # A freshly assistant-drafted or templated script always says
+    # _drafts/draft.svg, matching the established contract. But Show code can
+    # also reopen an *existing* entry's own script (already draft-<n>.svg),
+    # or a kept figure's own script (already figures/<name>.svg, since
+    # keep_draft_entry below rewrites it there) -- Run on either of those
+    # needs the same redirect into this new entry's own file, not a silent
+    # no-op that leaves the script writing straight into the old entry's, or
+    # the kept figure's, real SVG. So this finds whatever quoted folder/
+    # filename pair OUT currently names, rather than assuming it is always
+    # the literal "_drafts"/"draft.svg" starting point.
+    out_match = re.search(r'"([A-Za-z0-9_-]+)"\s*/\s*"([A-Za-z0-9_.-]+\.svg)"', script)
+    if not out_match:
+        return {
+            "ok": False,
+            "error": (
+                "could not find this script's own OUT path (a quoted "
+                '"folder" / "name.svg" pair) to redirect into _drafts/'
+            ),
+        }
+    current_dir, current_name = out_match.group(1), out_match.group(2)
+    entry_script = script.replace(f'"{current_dir}"', f'"{DRAFTS_DIRNAME}"').replace(
+        f'"{current_name}"', f'"draft-{entry}.svg"'
+    )
+    script_path = drafts_dir / f"draft-{entry}.py"
+    script_path.write_text(entry_script, encoding="utf-8")
+    svg_path = drafts_dir / f"draft-{entry}.svg"
 
     run_result = _run_cdk_script_file(script_path, container_dir, svg_path)
     if not run_result["ok"]:
@@ -1076,13 +1192,17 @@ def run_cdk_draft(
         "caption": caption,
         "conditions_shown": conditions_shown,
         "cdk_version": _cdk_version(),
+        "kept_as": None,
     }
-    (drafts_dir / "draft.json").write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+    (drafts_dir / f"draft-{entry}.json").write_text(
+        json.dumps(sidecar, indent=2) + "\n", encoding="utf-8"
+    )
 
     return {
         "ok": True,
-        "svg": f"{DRAFTS_DIRNAME}/draft.svg",
-        "py": f"{DRAFTS_DIRNAME}/draft.py",
+        "entry": entry,
+        "svg": f"{DRAFTS_DIRNAME}/draft-{entry}.svg",
+        "py": f"{DRAFTS_DIRNAME}/draft-{entry}.py",
         "output_name": safe_name,
         "caption": caption,
         "log": run_result["log"],
@@ -1092,19 +1212,29 @@ def run_cdk_draft(
 def get_analyze_state(container: str) -> dict[str, Any]:
     container_dir = _container_dir(container)
     drafts_dir = container_dir / DRAFTS_DIRNAME
-    sidecar_path = drafts_dir / "draft.json"
-    svg_path = drafts_dir / "draft.svg"
-    draft = None
-    if sidecar_path.is_file() and svg_path.is_file():
-        sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
-        draft = {
-            "svg": f"{DRAFTS_DIRNAME}/draft.svg",
-            "py": f"{DRAFTS_DIRNAME}/draft.py",
-            "output_name": sidecar.get("output_name"),
-            "caption": sidecar.get("caption", ""),
-            "conditions_shown": sidecar.get("conditions_shown", []),
-            "cdk_version": sidecar.get("cdk_version"),
-        }
+    # Oldest first, like reading a notebook's cells top to bottom: the last
+    # entry is "the draft" everywhere the frontend used to mean a single one.
+    history: list[dict[str, Any]] = []
+    if drafts_dir.is_dir():
+        entries = sorted(
+            int(m.group(1)) for p in drafts_dir.glob("draft-*.json") if (m := DRAFT_ENTRY_RE.match(p.name))
+        )
+        for entry in entries:
+            sidecar_path = drafts_dir / f"draft-{entry}.json"
+            svg_path = drafts_dir / f"draft-{entry}.svg"
+            if not svg_path.is_file():
+                continue
+            sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            history.append({
+                "entry": entry,
+                "svg": f"{DRAFTS_DIRNAME}/draft-{entry}.svg",
+                "py": f"{DRAFTS_DIRNAME}/draft-{entry}.py",
+                "output_name": sidecar.get("output_name"),
+                "caption": sidecar.get("caption", ""),
+                "conditions_shown": sidecar.get("conditions_shown", []),
+                "cdk_version": sidecar.get("cdk_version"),
+                "kept_as": sidecar.get("kept_as"),
+            })
 
     manifest = _read_manifest(container_dir) or {}
     kept: list[dict[str, Any]] = []
@@ -1131,20 +1261,86 @@ def get_analyze_state(container: str) -> dict[str, Any]:
 
     return {
         "id": manifest.get("id"),
-        "draft": draft,
+        "history": history,
         "kept": kept,
         "manifest_version": manifest.get("version"),
         "mode": manifest.get("mode"),
     }
 
 
-def keep_draft_figure(container: str, output_name: str | None, caption: str | None) -> dict[str, Any]:
+def get_analyze_template(container: str) -> dict[str, Any]:
+    """A starting point for "New analysis": a scientist should not have to
+    already know nucleus-cdk's own API, or this container's own real file
+    paths, just to open a blank editor. This writes a real, runnable script
+    for this one container specifically -- its own absolute path, and its
+    own first attached measurement file -- rather than a generic snippet
+    the scientist would have to adapt by hand before it even runs once.
+    """
+    container_dir = _container_dir(container)
+    measurements_dir = container_dir / "measurements"
+    ref_files = sorted(measurements_dir.glob("*.ref")) if measurements_dir.is_dir() else []
+    if not ref_files:
+        return {
+            "script": (
+                '"""No measurement is attached to this experiment yet.\n\n'
+                "Go to the Design screen and click Attach measurement first, "
+                "then come back here and click New analysis again.\n\"\"\"\n"
+            )
+        }
+
+    script = f'''"""New analysis, against this experiment's own real data."""
+from pathlib import Path
+
+import yaml
+from cdk.instruments import platereader as pr
+
+ROOT = Path({str(container_dir)!r})
+OUT = ROOT / "_drafts" / "draft.svg"
+
+ref = yaml.safe_load((ROOT / "measurements" / {ref_files[0].name!r}).read_text())
+data_file = (ROOT / "measurements" / ref["file"]["path"]).resolve()
+
+result = pr.load_platereader_data(
+    data_file=str(data_file),
+    platemap_file=str(ROOT / "build" / "platemap.csv"),
+    platereader="biotek",
+)
+
+# result.data (or result[i]) is a list of blocks, one per distinct read the
+# instrument took. Print this to see what this file actually has before
+# picking one.
+print([block.shape for block in result.data])
+
+data = result[1]
+
+# A format-aware one-liner: picks a sensible plot for whatever this block
+# actually is. Check nucleus-cdk's own fit_kinetics(), ratio(), normalize(),
+# and the rest of PlateReaderData's own methods before hand-rolling
+# something a built-in method may already do.
+g = data.plot()
+g.savefig(OUT)
+print(f"wrote {{OUT}}")
+'''
+    return {"script": script}
+
+
+def keep_draft_entry(
+    container: str, entry: int, output_name: str | None, caption: str | None
+) -> dict[str, Any]:
+    """Promotes one numbered draft entry to a permanent figure. Unlike the
+    single-slot design this replaced, keeping one entry never removes it, or
+    any other entry, from _drafts/: the whole point of the numbered history
+    is to look back at an earlier attempt after a later one, so keeping #1
+    must not cost the ability to also look at, or later keep, #3 and #4.
+    Marking this entry's own sidecar with kept_as, instead of deleting it,
+    is what lets the frontend show "kept as X" rather than offering it again.
+    """
     container_dir = _container_dir(container)
     drafts_dir = container_dir / DRAFTS_DIRNAME
-    script_path = drafts_dir / "draft.py"
-    sidecar_path = drafts_dir / "draft.json"
+    script_path = drafts_dir / f"draft-{entry}.py"
+    sidecar_path = drafts_dir / f"draft-{entry}.json"
     if not script_path.is_file() or not sidecar_path.is_file():
-        raise HTTPException(400, "no draft to keep -- ask the assistant for a figure first")
+        raise HTTPException(400, f"no draft entry {entry} to keep")
 
     sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
     final_name = output_name or sidecar.get("output_name") or "fig-untitled"
@@ -1152,13 +1348,25 @@ def keep_draft_figure(container: str, output_name: str | None, caption: str | No
     safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", final_name).strip("-") or "fig-untitled"
 
     # The draft tool always tells the assistant to save to the one fixed path
-    # _drafts/draft.svg, so keeping it means pointing that same script at its
-    # new, permanent, uniquely-named home instead -- otherwise the "kept"
-    # script would still write over the (now-deleted) draft file instead of
-    # its own figures/<name>.svg, and would no longer be rerunnable on its
-    # own from figures/.
+    # _drafts/draft.svg, and run_cdk_draft's own entry-number redirect (see
+    # above) leaves this entry's own script pointing at _drafts/draft-<n>.svg,
+    # not the literal _drafts/draft.svg anymore. Keeping it means pointing
+    # that same script at its new, permanent, uniquely-named home instead --
+    # otherwise the "kept" script would still write back into _drafts/
+    # instead of its own figures/<name>.svg, and would no longer be
+    # rerunnable on its own from figures/.
+    #
+    # Two separate replacements, not one combined-string one: every real
+    # draft script builds this path from separate pathlib segments, e.g.
+    # `ROOT / "_drafts" / "draft-3.svg"`, so a single literal substring like
+    # "_drafts/draft-3.svg" never actually appears in the source text, and a
+    # one-shot replace of that whole string would silently match nothing,
+    # the same bug this two-part form already fixed once for the old
+    # single-slot design.
     draft_script = script_path.read_text(encoding="utf-8")
-    final_script = draft_script.replace(f"{DRAFTS_DIRNAME}/draft.svg", f"figures/{safe_name}.svg")
+    final_script = draft_script.replace(DRAFTS_DIRNAME, "figures").replace(
+        f"draft-{entry}.svg", f"{safe_name}.svg"
+    )
 
     result = run_cdk_script(
         container,
@@ -1168,11 +1376,10 @@ def keep_draft_figure(container: str, output_name: str | None, caption: str | No
         sidecar.get("conditions_shown", []),
     )
     if not result.get("ok"):
-        raise HTTPException(400, result.get("error", "could not keep the draft"))
+        raise HTTPException(400, result.get("error", "could not keep this draft"))
 
-    # Now permanent under figures/, so the draft itself is spent.
-    for leftover in (script_path, drafts_dir / "draft.svg", sidecar_path):
-        leftover.unlink(missing_ok=True)
+    sidecar["kept_as"] = safe_name
+    sidecar_path.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
 
     return result
 
@@ -1235,11 +1442,12 @@ async def _get_write_chat_session(container: str) -> ClaudeSDKClient:
 ANALYZE_SYSTEM_PROMPT = (
     "You are Nucleus Bench's Analyze-screen assistant. Your only job is drafting a plot from "
     "this experiment's platemap and measurement data with the run_cdk_draft tool, iterating on "
-    "what the scientist asks for. A draft is not saved: every call to run_cdk_draft overwrites "
-    "the one active draft, so there is always at most one. The scientist decides when to click "
-    "Keep figure to make the current draft permanent; you have no tool for that yourself. When "
-    "figures/ already has a script whose pattern fits what is being asked, read it first and "
-    "adapt it rather than starting from nothing."
+    "what the scientist asks for. Each call to run_cdk_draft adds a new numbered draft, like a "
+    "notebook's own cells, rather than replacing the last one -- the scientist can look back at "
+    "an earlier draft after a later one, and keep more than one from the same back-and-forth. "
+    "None of them are saved permanently on their own. The scientist decides which ones to keep, "
+    "by clicking Keep figure on each one they want; you have no tool for that yourself. "
+    + CDK_API_GUIDANCE
 )
 
 
@@ -1248,9 +1456,10 @@ def _make_cdk_draft_tool(container: str):
         "run_cdk_draft",
         "Write a CDK analysis script and run it with nucleus-cdk's own Python interpreter to "
         "produce a draft plot. The script should save its plot to _drafts/draft.svg. Give a "
-        "caption and the list of conditions shown; a successful run replaces whatever draft "
-        "existed before. Nothing here is saved permanently until the scientist clicks Keep "
-        "figure.",
+        "caption and the list of conditions shown; a successful run adds a new numbered draft "
+        "alongside any earlier ones, rather than replacing them, so the scientist can look back "
+        "at an earlier attempt and keep more than one. Nothing here is saved permanently until "
+        "the scientist clicks Keep figure on the one they want.",
         {"script": str, "output_name": str, "caption": str, "conditions_shown": list},
     )
     async def run_cdk_draft_tool(args: dict[str, Any]) -> dict[str, Any]:
@@ -1262,7 +1471,7 @@ def _make_cdk_draft_tool(container: str):
             args.get("conditions_shown", []),
         )
         if result["ok"]:
-            text = f"Drafted {result['svg']}. Not saved -- click Keep figure to keep it."
+            text = f"Drafted {result['svg']} (draft {result['entry']}). Not saved -- click Keep figure to keep it."
         else:
             text = f"The script did not produce a usable draft.\n\n{result.get('error', '')}\n{result.get('log', '')}"
         return {"content": [{"type": "text", "text": text}]}
@@ -1498,6 +1707,13 @@ class SetApiKeyRequest(BaseModel):
     api_key: str
 
 
+class FeedbackRequest(BaseModel):
+    text: str
+    sentiment: str | None = None
+    screen: str | None = None
+    container: str | None = None
+
+
 class WriteAndCheckRequest(BaseModel):
     container: str = DEFAULT_CONTAINER
     wells: list[str]
@@ -1542,8 +1758,17 @@ class SaveExperimentMdRequest(BaseModel):
 
 class KeepFigureRequest(BaseModel):
     container: str = DEFAULT_CONTAINER
+    entry: int
     output_name: str | None = None
     caption: str | None = None
+
+
+class RunDraftRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    script: str
+    output_name: str
+    caption: str = ""
+    conditions_shown: list[str] = []
 
 
 class CreateProjectRequest(BaseModel):
@@ -1598,6 +1823,16 @@ async def delete_anthropic_key() -> dict[str, Any]:
     _write_credentials(creds)
     await _reset_chat_sessions()
     return get_credential_status()
+
+
+@app.post("/api/feedback")
+def post_feedback(body: FeedbackRequest) -> dict[str, Any]:
+    return add_feedback(body.text, body.sentiment, body.screen, body.container)
+
+
+@app.get("/api/feedback")
+def get_feedback() -> list[dict[str, Any]]:
+    return list_feedback()
 
 
 @app.get("/api/platemap")
@@ -1693,9 +1928,21 @@ def get_analyze(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
     return get_analyze_state(container)
 
 
+@app.get("/api/analyze/template")
+def get_analyze_template_endpoint(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
+    return get_analyze_template(container)
+
+
 @app.post("/api/analyze/keep")
 def post_keep_figure(body: KeepFigureRequest) -> dict[str, Any]:
-    return keep_draft_figure(body.container, body.output_name, body.caption)
+    return keep_draft_entry(body.container, body.entry, body.output_name, body.caption)
+
+
+@app.post("/api/analyze/run")
+def post_run_draft(body: RunDraftRequest) -> dict[str, Any]:
+    return run_cdk_draft(
+        body.container, body.script, body.output_name, body.caption, body.conditions_shown
+    )
 
 
 @app.websocket("/ws/chat")
