@@ -2000,6 +2000,29 @@ async function main() {
   const settingsStatus = document.getElementById("settings-status");
   const settingsCloseBtn = document.getElementById("settings-close-btn");
 
+  // Appearance: a plain local preference (no credential, no backend call),
+  // so it is stored in localStorage and applied via a `data-theme` attribute
+  // on <html> that index.html's CSS keys off. A matching inline script in
+  // index.html's <head> applies a saved theme before first paint.
+  const THEME_STORAGE_KEY = "nucleus-bench-theme";
+  const settingsThemeSelect = document.getElementById("settings-theme-select");
+
+  function applyTheme(theme) {
+    if (theme === "nucleus-graph") {
+      document.documentElement.setAttribute("data-theme", theme);
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+  }
+
+  settingsThemeSelect.addEventListener("change", () => {
+    const theme = settingsThemeSelect.value;
+    applyTheme(theme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch (err) {}
+  });
+
   // GitHub settings for Pack & push: the target repo and a personal access
   // token, the same "stored in credentials.json, env var as a fallback"
   // pattern as the Anthropic key above, added once pack/push needed
@@ -2035,6 +2058,7 @@ async function main() {
 
   function openSettings() {
     settingsOverlay.classList.add("open");
+    settingsThemeSelect.value = document.documentElement.getAttribute("data-theme") || "default";
     settingsKeyInput.value = "";
     settingsStatus.textContent = "";
     settingsStatus.className = "";

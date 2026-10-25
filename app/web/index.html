@@ -43,6 +43,30 @@
       --accent-ink: #0a0a09;
     }
   }
+
+  /* ---------- "Nucleus Graph" theme: ported from the palette in
+     examples/nucleus-graph-style-guide.html (the nucleus-feed network
+     graph's light-ground tokens). A fixed light palette, not a dark
+     variant — selected in Settings, independent of system color scheme. ---------- */
+  :root[data-theme="nucleus-graph"] {
+    color-scheme: light;
+    --surface: #ffffff;
+    --surface-alt: #f2f6f1;
+    --surface-hover: #e7eee5;
+    --border: #c9d3c9;
+    --border-strong: #a9b8a8;
+    --ink: #11271c;
+    --ink-secondary: #26302a;
+    --ink-muted: #4b564e;
+    --accent: #006837;
+    --accent-hover: #00502b;
+    --accent-ink: #ffffff;
+    --danger: #e31a1c;
+    --warn: #ff7f00;
+    --success: #006837;
+    --shadow-sm: 0 1px 2px rgba(17, 39, 28, 0.08);
+    --shadow-md: 0 6px 20px rgba(17, 39, 28, 0.16);
+  }
   * { box-sizing: border-box; }
   body {
     margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -604,6 +628,14 @@
   #feedback-status.error { color: var(--danger); }
   #feedback-status.success { color: var(--success); }
 </style>
+  <!-- Applied before the stylesheet renders anything, so a saved theme
+       shows immediately instead of flashing the default palette first. -->
+  <script>
+    try {
+      var savedTheme = localStorage.getItem("nucleus-bench-theme");
+      if (savedTheme === "nucleus-graph") document.documentElement.setAttribute("data-theme", savedTheme);
+    } catch (err) {}
+  </script>
 </head>
 <body>
   <div id="global-toolbar">
@@ -957,6 +989,15 @@
   <div id="settings-overlay">
     <div id="settings-panel">
       <h2>Settings</h2>
+      <h2 style="margin-top:4px;">Appearance</h2>
+      <div class="field-row">
+        <label>Theme</label>
+        <select id="settings-theme-select">
+          <option value="default">Default</option>
+          <option value="nucleus-graph">Nucleus Graph</option>
+        </select>
+      </div>
+      <hr style="width:100%; border:none; border-top:1px solid var(--border); margin:4px 0;" />
       <p class="note" style="margin:0;">The Anthropic API key the Design, Write, and Analyze chat
         assistants use. Stored locally in <code>credentials.json</code>, at the repo root, never
         committed to git. A key entered here overrides a stale key or expired <code>claude</code>
