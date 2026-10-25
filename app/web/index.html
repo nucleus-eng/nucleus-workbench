@@ -552,14 +552,14 @@
     font-size: 14px; font-weight: 650; text-transform: none; letter-spacing: normal;
     color: var(--ink); margin: 0;
   }
-  #settings-key-status { font-size: 12.5px; color: var(--ink-secondary); }
-  #settings-key-status .configured { color: var(--success); }
-  #settings-key-status .not-configured { color: var(--warn); }
-  #settings-actions { display: flex; gap: 8px; align-items: center; }
-  #settings-save-btn { flex: 1; padding: 8px 12px; font-size: 13px; }
-  #settings-status { font-size: 12px; color: var(--ink-secondary); min-height: 1.4em; }
-  #settings-status.error { color: var(--danger); }
-  #settings-status.success { color: var(--success); }
+  #settings-key-status, #settings-github-status { font-size: 12.5px; color: var(--ink-secondary); }
+  #settings-key-status .configured, #settings-github-status .configured { color: var(--success); }
+  #settings-key-status .not-configured, #settings-github-status .not-configured { color: var(--warn); }
+  #settings-actions, #settings-github-actions { display: flex; gap: 8px; align-items: center; }
+  #settings-save-btn, #settings-github-save-btn { flex: 1; padding: 8px 12px; font-size: 13px; }
+  #settings-status, #settings-github-status-msg { font-size: 12px; color: var(--ink-secondary); min-height: 1.4em; }
+  #settings-status.error, #settings-github-status-msg.error { color: var(--danger); }
+  #settings-status.success, #settings-github-status-msg.success { color: var(--success); }
 
   /* Shown in Design/Write/Analyze's chat panes when no key is configured,
      instead of letting the missing key surface only as an SDK auth error on
@@ -971,6 +971,25 @@
         <button id="settings-remove-btn" class="btn btn-quiet" type="button" style="display:none;">Remove</button>
       </div>
       <div id="settings-status"></div>
+      <hr style="width:100%; border:none; border-top:1px solid var(--border); margin:4px 0;" />
+      <h2>GitHub (Pack &amp; push)</h2>
+      <p class="note" style="margin:0;">The private repo Pack &amp; push sends a packed experiment
+        to, and a personal access token with write access to it. Stored locally in
+        <code>credentials.json</code>, next to the Anthropic key above, never committed to git.</p>
+      <div id="settings-github-status">Checking…</div>
+      <div class="field-row">
+        <label>Repo (owner/repo)</label>
+        <input id="settings-github-repo-input" type="text" placeholder="your-org/devnotes" autocomplete="off" />
+      </div>
+      <div class="field-row">
+        <label>Token</label>
+        <input id="settings-github-token-input" type="password" placeholder="ghp_…" autocomplete="off" />
+      </div>
+      <div id="settings-github-actions">
+        <button id="settings-github-save-btn" class="btn btn-primary" type="button">Save</button>
+        <button id="settings-github-remove-btn" class="btn btn-quiet" type="button" style="display:none;">Remove</button>
+      </div>
+      <div id="settings-github-status-msg"></div>
       <button id="settings-close-btn" class="btn btn-quiet" type="button">Close</button>
     </div>
   </div>

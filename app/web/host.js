@@ -2000,6 +2000,18 @@ async function main() {
   const settingsStatus = document.getElementById("settings-status");
   const settingsCloseBtn = document.getElementById("settings-close-btn");
 
+  // GitHub settings for Pack & push: the target repo and a personal access
+  // token, the same "stored in credentials.json, env var as a fallback"
+  // pattern as the Anthropic key above, added once pack/push needed
+  // verifying against a real private repo rather than only the stand-in
+  // test server.
+  const settingsGithubStatus = document.getElementById("settings-github-status");
+  const settingsGithubRepoInput = document.getElementById("settings-github-repo-input");
+  const settingsGithubTokenInput = document.getElementById("settings-github-token-input");
+  const settingsGithubSaveBtn = document.getElementById("settings-github-save-btn");
+  const settingsGithubRemoveBtn = document.getElementById("settings-github-remove-btn");
+  const settingsGithubStatusMsg = document.getElementById("settings-github-status-msg");
+
   // Each chat pane gets a banner plus its own input/send pair to disable, so
   // a missing key shows as an obvious, actionable prompt in every pane that
   // needs the credential, rather than only surfacing once chat is tried.
@@ -2027,6 +2039,10 @@ async function main() {
     settingsStatus.textContent = "";
     settingsStatus.className = "";
     refreshCredentialStatus();
+    settingsGithubTokenInput.value = "";
+    settingsGithubStatusMsg.textContent = "";
+    settingsGithubStatusMsg.className = "";
+    refreshGithubCredentialStatus();
   }
 
   function renderCredentialPanes(status) {
@@ -2125,6 +2141,82 @@ async function main() {
       settingsStatus.className = "error";
     } finally {
       settingsRemoveBtn.disabled = false;
+    }
+  });
+
+  function renderSettingsGithubStatus(status) {
+    settingsGithubStatus.textContent = "";
+    if (!status.configured) {
+      settingsGithubStatus.append("No repo/token configured yet.");
+      settingsGithubRemoveBtn.style.display = "none";
+      return;
+    }
+    const sourceLabel = status.source === "stored" ? "saved here" : "this shell's environment";
+    settingsGithubStatus.append(`Configured, ${sourceLabel}: `);
+    const repoCode = document.createElement("code");
+    repoCode.textContent = status.repo;
+    settingsGithubStatus.appendChild(repoCode);
+    settingsGithubStatus.append(", token ");
+    const tokenCode = document.createElement("code");
+    tokenCode.textContent = status.masked;
+    settingsGithubStatus.appendChild(tokenCode);
+    settingsGithubRemoveBtn.style.display = status.source === "stored" ? "" : "none";
+  }
+
+  async function refreshGithubCredentialStatus() {
+    const status = await api("/api/settings/github").catch(
+      () => ({ configured: false, source: null, masked: null, repo: null })
+    );
+    renderSettingsGithubStatus(status);
+    return status;
+  }
+
+  settingsGithubSaveBtn.addEventListener("click", async () => {
+    const token = settingsGithubTokenInput.value.trim();
+    const repo = settingsGithubRepoInput.value.trim();
+    if (!token || !repo) {
+      settingsGithubStatusMsg.textContent = "Enter both a repo and a token first.";
+      settingsGithubStatusMsg.className = "error";
+      return;
+    }
+    settingsGithubSaveBtn.disabled = true;
+    settingsGithubStatusMsg.textContent = "Checking with GitHub…";
+    settingsGithubStatusMsg.className = "";
+    try {
+      const result = await api("/api/settings/github", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, repo }),
+      });
+      if (result.ok) {
+        settingsGithubTokenInput.value = "";
+        settingsGithubStatusMsg.textContent = "Saved.";
+        settingsGithubStatusMsg.className = "success";
+        await refreshGithubCredentialStatus();
+      } else {
+        settingsGithubStatusMsg.textContent = result.error ?? "Could not save this repo/token.";
+        settingsGithubStatusMsg.className = "error";
+      }
+    } catch (err) {
+      settingsGithubStatusMsg.textContent = `Save failed: ${err.message}`;
+      settingsGithubStatusMsg.className = "error";
+    } finally {
+      settingsGithubSaveBtn.disabled = false;
+    }
+  });
+
+  settingsGithubRemoveBtn.addEventListener("click", async () => {
+    settingsGithubRemoveBtn.disabled = true;
+    try {
+      await api("/api/settings/github", { method: "DELETE" });
+      settingsGithubStatusMsg.textContent = "Removed.";
+      settingsGithubStatusMsg.className = "success";
+      await refreshGithubCredentialStatus();
+    } catch (err) {
+      settingsGithubStatusMsg.textContent = `Remove failed: ${err.message}`;
+      settingsGithubStatusMsg.className = "error";
+    } finally {
+      settingsGithubRemoveBtn.disabled = false;
     }
   });
 

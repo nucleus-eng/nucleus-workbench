@@ -48,6 +48,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 import uuid
@@ -75,11 +76,59 @@ from pydantic import BaseModel
 # way for the same isolation reason, before any session connects.
 os.environ.setdefault("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+
+def _resources_root() -> Path:
+    """Read-only assets: app/web, the vendored skill/plugin, and the bundled
+    example container's seed content. In a packaged `.app` this is
+    `Contents/Resources` (read-only, part of the signed bundle); in a dev
+    checkout it is just the repo root, same as always.
+    """
+    if getattr(sys, "frozen", False):
+        if hasattr(sys, "_MEIPASS"):
+            return Path(sys._MEIPASS)
+        return Path(sys.executable).resolve().parent.parent / "Resources"
+    return Path(__file__).resolve().parents[1]
+
+
+def _data_root() -> Path:
+    """Read-write data: experiments/, examples/ (the running app writes into
+    its MyST build, figures, and drafts, not just reads it), and the three
+    top-level JSON files. A signed `.app` bundle must not be written to, so a
+    packaged build gets a real per-user directory instead; a dev checkout
+    keeps using the repo root, exactly as before this split.
+    """
+    if getattr(sys, "frozen", False):
+        root = Path.home() / "Library" / "Application Support" / "Nucleus Bench"
+        root.mkdir(parents=True, exist_ok=True)
+        return root
+    return Path(__file__).resolve().parents[1]
+
+
+RESOURCES_ROOT = _resources_root()
+DATA_ROOT = _data_root()
+
+
+def _ensure_data_root_seeded() -> None:
+    """One-time copy of the bundled example container into the writable data
+    root, the first time a packaged build runs. Dev mode is always a no-op:
+    RESOURCES_ROOT and DATA_ROOT are the same directory there, so the
+    "copy" would just be examples/ onto itself.
+    """
+    if RESOURCES_ROOT == DATA_ROOT:
+        return
+    seeded_examples = DATA_ROOT / "examples"
+    bundled_examples = RESOURCES_ROOT / "examples"
+    if not seeded_examples.exists() and bundled_examples.is_dir():
+        shutil.copytree(bundled_examples, seeded_examples)
+
+
+_ensure_data_root_seeded()
+
 DEFAULT_CONTAINER = "examples/20260925-dna-titration"
-EXPERIMENTS_ROOT = REPO_ROOT / "experiments"
-CHECKER_SCRIPT = REPO_ROOT / "tools/nucleus-skills/build-platemap/check-platemap.py"
-PLUGIN_PATH = REPO_ROOT / "vendor" / "nucleus-platemap-plugin"
+EXPERIMENTS_ROOT = DATA_ROOT / "experiments"
+EXAMPLES_ROOT = DATA_ROOT / "examples"
+CHECKER_SCRIPT = RESOURCES_ROOT / "tools/nucleus-skills/build-platemap/check-platemap.py"
+PLUGIN_PATH = RESOURCES_ROOT / "vendor" / "nucleus-platemap-plugin"
 REQUIRED_COLUMNS = ["Date", "Experiment", "Well", "Name", "Type"]
 SHARED_COLUMNS = [*REQUIRED_COLUMNS, "Rxn Volume (uL)"]
 
@@ -88,8 +137,14 @@ SHARED_COLUMNS = [*REQUIRED_COLUMNS, "Rxn Volume (uL)"]
 # bundling git for provenance hashing. GITHUB_API_BASE is only ever
 # overridden in tests, to point at a local stand-in server instead of a real
 # GitHub, since this environment has no real repo or token to push to.
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN")
-GITHUB_REPO = os.environ.get("GITHUB_REPO")
+#
+# The token/repo pair itself follows the same "plain local credential, with a
+# real in-app settings affordance" pattern as the Anthropic key above, added
+# once the MVP needed verifying against a real private repo rather than only
+# the stand-in test server: get_github_credentials() below checks
+# credentials.json first, falling back to GITHUB_TOKEN/GITHUB_REPO in the
+# launching shell's environment, so an existing env-var-based setup still
+# works unchanged.
 GITHUB_API_BASE = os.environ.get("GITHUB_API_BASE", "https://api.github.com")
 
 # The "plain local key" half of PHASE2-SCOPE.md decision 3: a first,
@@ -103,7 +158,7 @@ GITHUB_API_BASE = os.environ.get("GITHUB_API_BASE", "https://api.github.com")
 # here overrides a stale `ANTHROPIC_API_KEY` or expired `claude` CLI OAuth
 # session in the launching shell; with nothing stored, that ambient
 # environment variable still works, so an existing dev setup is not broken.
-CREDENTIALS_PATH = REPO_ROOT / "credentials.json"
+CREDENTIALS_PATH = DATA_ROOT / "credentials.json"
 ANTHROPIC_API_VERSION = "2023-06-01"
 
 
@@ -166,6 +221,63 @@ def _require_anthropic_key() -> str:
     return key
 
 
+def get_github_credentials() -> tuple[str | None, str | None]:
+    creds = _read_credentials()
+    token = creds.get("github_token") or os.environ.get("GITHUB_TOKEN") or None
+    repo = creds.get("github_repo") or os.environ.get("GITHUB_REPO") or None
+    return token, repo
+
+
+def get_github_credential_status() -> dict[str, Any]:
+    creds = _read_credentials()
+    stored_token = creds.get("github_token")
+    stored_repo = creds.get("github_repo")
+    if stored_token and stored_repo:
+        return {"configured": True, "source": "stored", "masked": _mask_key(stored_token), "repo": stored_repo}
+    env_token = os.environ.get("GITHUB_TOKEN")
+    env_repo = os.environ.get("GITHUB_REPO")
+    if env_token and env_repo:
+        return {"configured": True, "source": "environment", "masked": _mask_key(env_token), "repo": env_repo}
+    return {"configured": False, "source": None, "masked": None, "repo": None}
+
+
+def _validate_github_credentials(token: str, repo: str) -> tuple[bool, str | None]:
+    """A cheap, free check: GET on the repo itself needs no write call, so a
+    pasted-in typo or an under-scoped token surfaces at save time, not on the
+    first real push. Also confirms the token can actually push, not just
+    read, since a read-only token would otherwise pass this check and only
+    fail later, mid-push.
+    """
+    if repo.count("/") != 1:
+        return False, "Repo must be in 'owner/repo' form."
+    owner, name = repo.split("/", 1)
+    if not owner or not name:
+        return False, "Repo must be in 'owner/repo' form."
+    try:
+        status, body = _github_request("GET", f"/repos/{owner}/{name}", token)
+    except urllib.error.URLError as err:
+        return False, f"Could not reach GitHub to check this repo: {err.reason}"
+    if status == 401:
+        return False, "GitHub rejected this token (401 Unauthorized). Check it was copied in full."
+    if status == 404:
+        return False, f"GitHub repo '{repo}' was not found, or this token cannot see it."
+    if status != 200:
+        return False, f"GitHub returned an unexpected error ({status})."
+    permissions = (body or {}).get("permissions") or {}
+    if not permissions.get("push"):
+        return False, f"This token can see '{repo}' but cannot push to it. Use a token with write access."
+    return True, None
+
+
+def _require_github_credentials() -> tuple[str, str]:
+    token, repo = get_github_credentials()
+    if not token:
+        raise HTTPException(400, "No GitHub token configured. Open Settings, in the global toolbar, to add one.")
+    if not repo:
+        raise HTTPException(400, "No GitHub repo configured (expected 'owner/repo'). Open Settings to add one.")
+    return token, repo
+
+
 # A corner "Feedback" button, scoped deliberately small for its first pass:
 # a free-text note plus an optional thumbs up/down, stored locally only.
 # ANALYZE-FEEDBACK-SCOPE.md's own feedback half is superseded by this
@@ -176,7 +288,7 @@ def _require_anthropic_key() -> str:
 # user's own stated path for this to grow later (a GitHub issue, or a
 # channel back to developers once this app has more than one user) is
 # explicitly future work, not built here.
-FEEDBACK_PATH = REPO_ROOT / "feedback.json"
+FEEDBACK_PATH = DATA_ROOT / "feedback.json"
 
 
 def _read_feedback() -> list[dict[str, Any]]:
@@ -223,10 +335,10 @@ WELL_TOKEN_RE = re.compile(r"\b([A-P])(\d{1,2})\b")
 
 def _container_dir(container: str) -> Path:
     # Resolve, then check containment, so a request cannot read or write
-    # outside the repo via a path like "../../etc".
-    candidate = (REPO_ROOT / container).resolve()
-    if REPO_ROOT not in candidate.parents and candidate != REPO_ROOT:
-        raise HTTPException(400, f"container path escapes the repo: {container}")
+    # outside the data root via a path like "../../etc".
+    candidate = (DATA_ROOT / container).resolve()
+    if DATA_ROOT not in candidate.parents and candidate != DATA_ROOT:
+        raise HTTPException(400, f"container path escapes the data root: {container}")
     if not candidate.is_dir():
         raise HTTPException(404, f"no such container: {container}")
     return candidate
@@ -370,10 +482,45 @@ def _update_provenance(container_dir: Path, edited_columns: set[str]) -> None:
     path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
 
+def _find_executable(name: str) -> str | None:
+    """`shutil.which` against this process's own PATH, then the two common
+    Homebrew prefixes. A packaged `.app` launched from Finder inherits a
+    minimal PATH (no Homebrew, no activated venv), so a plain `shutil.which`
+    can miss a real, working install.
+    """
+    found = shutil.which(name)
+    if found:
+        return found
+    for extra_dir in ("/opt/homebrew/bin", "/usr/local/bin"):
+        candidate = Path(extra_dir) / name
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _checker_python() -> str | None:
+    # Not frozen: pin to this process's own interpreter (the active venv),
+    # strictly more reliable than trusting whatever "python3" PATH resolves
+    # to. Frozen: sys.executable is this app's own bundled binary, not a
+    # usable "run an arbitrary .py script" interpreter, so a real system
+    # python3 has to be found instead -- the checker is stdlib-only, so any
+    # python3 works.
+    if not getattr(sys, "frozen", False):
+        return sys.executable
+    return _find_executable("python3")
+
+
 def _run_checker(container_dir: Path) -> str:
     platemap = container_dir / "build" / "platemap.csv"
     provenance = container_dir / "build" / "provenance.yaml"
-    cmd = ["python3", str(CHECKER_SCRIPT), str(platemap), "--plate", "384", "--instrument", "platereader"]
+    python3 = _checker_python()
+    if python3 is None:
+        raise HTTPException(
+            500,
+            "no python3 interpreter found to run the platemap checker. Install Python 3 "
+            "(python.org or Homebrew) and make sure `python3` is on PATH.",
+        )
+    cmd = [python3, str(CHECKER_SCRIPT), str(platemap), "--plate", "384", "--instrument", "platereader"]
     if provenance.is_file():
         cmd += ["--provenance", str(provenance)]
     # The checker's own source/recipe pins resolve against the invocation
@@ -572,7 +719,7 @@ def list_experiments() -> list[dict[str, Any]]:
     sharing.
     """
     found = []
-    for root in (REPO_ROOT / "examples", EXPERIMENTS_ROOT):
+    for root in (EXAMPLES_ROOT, EXPERIMENTS_ROOT):
         if not root.is_dir():
             continue
         for child in sorted(root.iterdir()):
@@ -607,7 +754,7 @@ def list_experiments() -> list[dict[str, Any]]:
 # manifest.json; membership itself lives as a plain list of project names on
 # each experiment's own manifest, so a project is deleted just by removing
 # it from the registry, never by touching the experiments that reference it.
-PROJECTS_PATH = REPO_ROOT / "projects.json"
+PROJECTS_PATH = DATA_ROOT / "projects.json"
 PROJECT_COLOR_PALETTE = [
     "#2563eb", "#b45309", "#16a34a", "#9333ea", "#dc2626", "#0d9488", "#be185d", "#64748b",
 ]
@@ -759,7 +906,7 @@ def create_experiment(title: str) -> dict[str, Any]:
     # until a stress test of a container the app itself created, not the
     # hand-built one, caught it: Preview silently failed to render the widget.
     shutil.copy2(
-        REPO_ROOT / "plugins" / "platemap" / "platemap-widget.mjs",
+        RESOURCES_ROOT / "plugins" / "platemap" / "platemap-widget.mjs",
         container_dir / "platemap-widget.mjs",
     )
 
@@ -1019,17 +1166,22 @@ def build_preview(container: str) -> dict[str, Any]:
     # from the server's own root. Confirmed by a real build: unset, every JS
     # and CSS asset 404s and the platemap widget never renders; set, it works.
     env = {**os.environ, "BASE_URL": url_path}
+    myst_bin = _find_executable("myst")
+    if myst_bin is None:
+        raise HTTPException(
+            500,
+            "the `myst` CLI is not installed or not on PATH. Install Node.js, then "
+            "`npm install -g mystmd`.",
+        )
     try:
         result = subprocess.run(
-            ["myst", "build", "--html", "--ci"],
+            [myst_bin, "build", "--html", "--ci"],
             cwd=container_dir,
             capture_output=True,
             text=True,
             timeout=MYST_BUILD_TIMEOUT,
             env=env,
         )
-    except FileNotFoundError:
-        raise HTTPException(500, "the `myst` CLI is not on PATH")
     except subprocess.TimeoutExpired:
         raise HTTPException(504, f"myst build did not finish within {MYST_BUILD_TIMEOUT}s")
 
@@ -1052,7 +1204,7 @@ def build_preview(container: str) -> dict[str, Any]:
 # `ClaudeAgentOptions` is fixed once a session connects, so a session locked
 # to three tools with no execution cannot also be the one that writes and
 # runs code.
-CDK_PYTHON = REPO_ROOT / ".venv-cdk" / "bin" / "python3"
+CDK_PYTHON = DATA_ROOT / ".venv-cdk" / "bin" / "python3"
 CDK_TIMEOUT = 180  # CDK's own imports (torch, imaging libraries) are not fast to load
 
 CDK_API_GUIDANCE = (
@@ -1719,10 +1871,7 @@ def push_pack(container: str, version: int | None = None) -> dict[str, Any]:
     version, since the live container's own `manifest.json.version` always
     names the version still being worked toward, one past the last pack.
     """
-    if not GITHUB_TOKEN:
-        raise HTTPException(400, "GITHUB_TOKEN is not set in this process's environment")
-    if not GITHUB_REPO:
-        raise HTTPException(400, "GITHUB_REPO is not set (expected 'owner/repo')")
+    github_token, github_repo = _require_github_credentials()
 
     container_dir = _container_dir(container)
     manifest = _read_manifest(container_dir)
@@ -1736,7 +1885,7 @@ def push_pack(container: str, version: int | None = None) -> dict[str, Any]:
 
     experiment_id = manifest["id"]
     repo_prefix = f"devnotes/{experiment_id}"
-    owner, repo = GITHUB_REPO.split("/", 1)
+    owner, repo = github_repo.split("/", 1)
 
     pointer_manifest = {
         "pointer_to_container": True,
@@ -1758,7 +1907,7 @@ def push_pack(container: str, version: int | None = None) -> dict[str, Any]:
 
     pushed = []
     for repo_path, content in uploads:
-        status, existing = _github_request("GET", f"/repos/{owner}/{repo}/contents/{repo_path}", GITHUB_TOKEN)
+        status, existing = _github_request("GET", f"/repos/{owner}/{repo}/contents/{repo_path}", github_token)
         sha = existing.get("sha") if status == 200 and existing else None
         body_payload: dict[str, Any] = {
             "message": f"Pack v{target_version}: {manifest.get('title', experiment_id)}",
@@ -1767,13 +1916,13 @@ def push_pack(container: str, version: int | None = None) -> dict[str, Any]:
         if sha:
             body_payload["sha"] = sha
         put_status, put_result = _github_request(
-            "PUT", f"/repos/{owner}/{repo}/contents/{repo_path}", GITHUB_TOKEN, body_payload
+            "PUT", f"/repos/{owner}/{repo}/contents/{repo_path}", github_token, body_payload
         )
         if put_status not in (200, 201):
             raise HTTPException(502, f"GitHub push failed for {repo_path}: {put_status} {put_result}")
         pushed.append(repo_path)
 
-    return {"ok": True, "repo": GITHUB_REPO, "path": repo_prefix, "version": target_version, "files": pushed}
+    return {"ok": True, "repo": github_repo, "path": repo_prefix, "version": target_version, "files": pushed}
 
 
 app = FastAPI()
@@ -1781,6 +1930,11 @@ app = FastAPI()
 
 class SetApiKeyRequest(BaseModel):
     api_key: str
+
+
+class SetGithubRequest(BaseModel):
+    token: str
+    repo: str
 
 
 class FeedbackRequest(BaseModel):
@@ -1912,6 +2066,38 @@ async def delete_anthropic_key() -> dict[str, Any]:
     _write_credentials(creds)
     await _reset_chat_sessions()
     return get_credential_status()
+
+
+@app.get("/api/settings/github")
+def get_github_settings() -> dict[str, Any]:
+    return get_github_credential_status()
+
+
+@app.post("/api/settings/github")
+async def post_github_settings(body: SetGithubRequest) -> dict[str, Any]:
+    token = body.token.strip()
+    repo = body.repo.strip()
+    if not token or not repo:
+        return {"ok": False, "error": "Enter both a token and a repo (owner/repo)."}
+    # Same reasoning as _validate_anthropic_key: a blocking network call, run
+    # off the event loop so it cannot stall other requests while it waits.
+    valid, error = await asyncio.to_thread(_validate_github_credentials, token, repo)
+    if not valid:
+        return {"ok": False, "error": error}
+    creds = _read_credentials()
+    creds["github_token"] = token
+    creds["github_repo"] = repo
+    _write_credentials(creds)
+    return {"ok": True, **get_github_credential_status()}
+
+
+@app.delete("/api/settings/github")
+async def delete_github_settings() -> dict[str, Any]:
+    creds = _read_credentials()
+    creds.pop("github_token", None)
+    creds.pop("github_repo", None)
+    _write_credentials(creds)
+    return get_github_credential_status()
 
 
 @app.post("/api/feedback")
@@ -2157,5 +2343,18 @@ async def analyze_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAIN
 
 
 # Registered after the /api/* routes above: Starlette matches routes in
-# registration order, so this catch-all mount at "/" never shadows them.
-app.mount("/", StaticFiles(directory=str(REPO_ROOT), html=True), name="repo-root")
+# registration order, so these mounts never shadow them (their prefixes do
+# not overlap /api or /ws either way). Narrowed to exactly the paths the
+# frontend fetches (app/web/host.js's own fetch/containerUrl calls), instead
+# of mounting the whole repo root: a packaged build's resources root and
+# data root are two different directories, and serving either one whole
+# would also expose credentials.json and feedback.json over HTTP.
+# StaticFiles refuses to mount a directory that does not exist yet, which a
+# fresh checkout's gitignored experiments/ (and, in a packaged build before
+# its first launch, examples/) would not be.
+EXPERIMENTS_ROOT.mkdir(parents=True, exist_ok=True)
+EXAMPLES_ROOT.mkdir(parents=True, exist_ok=True)
+app.mount("/app/web", StaticFiles(directory=str(RESOURCES_ROOT / "app" / "web"), html=True), name="app-web")
+app.mount("/plugins", StaticFiles(directory=str(RESOURCES_ROOT / "plugins")), name="plugins")
+app.mount("/examples", StaticFiles(directory=str(EXAMPLES_ROOT), html=True), name="examples")
+app.mount("/experiments", StaticFiles(directory=str(EXPERIMENTS_ROOT), html=True), name="experiments")
