@@ -909,6 +909,21 @@ def create_experiment(title: str) -> dict[str, Any]:
         RESOURCES_ROOT / "plugins" / "platemap" / "platemap-widget.mjs",
         container_dir / "platemap-widget.mjs",
     )
+    # Same reasoning, for the vizarr microscopy widget -- but myst build does
+    # not follow this file's own imports the way host.js's bundler-free
+    # setup does: a stress test against a real container found that myst
+    # copies only the one file a devnote's `:::{anywidget}` block names, not
+    # that file's own relative imports, so the split, lazy-loading
+    # plugins/vizarr/vizarr-viewer.mjs (built for app/web/host.js, which does
+    # follow them) renders blank here instead of failing loudly. Confirmed
+    # against a real `myst build`: this single-file, pre-bundled copy, with
+    # vizarr inlined and no imports of its own, is the one that actually
+    # renders. See plugins/vizarr/vizarr-vendor/README.md for how it is
+    # built.
+    shutil.copy2(
+        RESOURCES_ROOT / "plugins" / "vizarr" / "vizarr-viewer.devnote.mjs",
+        container_dir / "vizarr-viewer.devnote.mjs",
+    )
 
     return {"container": f"experiments/{dirname}", "id": experiment_id, "title": title}
 
@@ -1496,6 +1511,56 @@ def get_analyze_state(container: str) -> dict[str, Any]:
     }
 
 
+MICROSCOPY_FILENAME = "microscopy.json"
+_SOURCE_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
+
+
+def get_microscopy_state(container: str) -> dict[str, Any]:
+    """A plain list of {label, source} pairs a scientist has pointed the
+    Analyze microscopy viewer at, one container_dir/microscopy.json per
+    container. Not the measurements/*.ref mechanism MANIFEST_V0.md already
+    has for a plate reader or microscope read: that format checksums one
+    downloadable file, and an OME-Zarr store is a tree of many small chunk
+    files, not one. See MANIFEST_V0.md's "Microscopy well references"
+    section for the reasoning this follows.
+    """
+    container_dir = _container_dir(container)
+    path = container_dir / MICROSCOPY_FILENAME
+    if not path.is_file():
+        return {"wells": []}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def set_microscopy_well(
+    container: str,
+    label: str,
+    source: str,
+    colors: list[str] | None = None,
+    contrast_limits: list[list[int]] | None = None,
+) -> dict[str, Any]:
+    label = label.strip()
+    if not label:
+        raise HTTPException(400, "label is required")
+    source = source.strip()
+    if source and not _SOURCE_URL_RE.match(source):
+        raise HTTPException(400, "source must be an http:// or https:// URL")
+
+    container_dir = _container_dir(container)
+    path = container_dir / MICROSCOPY_FILENAME
+    state = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"wells": []}
+    wells = [w for w in state.get("wells", []) if w.get("label") != label]
+    if source:
+        well: dict[str, Any] = {"label": label, "source": source}
+        if colors:
+            well["colors"] = colors
+        if contrast_limits:
+            well["contrast_limits"] = contrast_limits
+        wells.append(well)
+    state["wells"] = wells
+    path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    return state
+
+
 def get_analyze_template(container: str) -> dict[str, Any]:
     """A starting point for "New analysis": a scientist should not have to
     already know nucleus-cdk's own API, or this container's own real file
@@ -2014,6 +2079,21 @@ class RunDraftRequest(BaseModel):
     conditions_shown: list[str] = []
 
 
+class MicroscopyWellRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    label: str
+    # A blank source removes this well instead of setting it, so one
+    # endpoint covers add, rename-by-replace, and remove.
+    source: str = ""
+    # Both optional: vizarr-viewer.mjs's own channel-color/contrast-override
+    # patch takes these per viewer instance. Left empty, a well opens at the
+    # store's own default omero window, which real acquisitions tend to set
+    # to the detector's full range -- close to black for real signal. One
+    # entry per channel, in the store's own channel order.
+    colors: list[str] = []
+    contrast_limits: list[list[int]] = []
+
+
 class CreateProjectRequest(BaseModel):
     name: str
 
@@ -2232,6 +2312,18 @@ def post_keep_figure(body: KeepFigureRequest) -> dict[str, Any]:
 def post_run_draft(body: RunDraftRequest) -> dict[str, Any]:
     return run_cdk_draft(
         body.container, body.script, body.output_name, body.caption, body.conditions_shown
+    )
+
+
+@app.get("/api/microscopy")
+def get_microscopy(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
+    return get_microscopy_state(container)
+
+
+@app.post("/api/microscopy/well")
+def post_microscopy_well(body: MicroscopyWellRequest) -> dict[str, Any]:
+    return set_microscopy_well(
+        body.container, body.label, body.source, body.colors, body.contrast_limits
     )
 
 

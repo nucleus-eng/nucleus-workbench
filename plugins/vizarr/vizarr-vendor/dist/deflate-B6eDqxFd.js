@@ -1,0 +1,2 @@
+import{inflate_1 as e}from"./pako.esm-CsuiKuL4.js";import{BaseDecoder as t}from"./vizarr-veOXD7iu.js";var n=class extends t{decodeBlock(t){return e(new Uint8Array(t)).buffer}};export{n as default};
+//# sourceMappingURL=deflate-B6eDqxFd.js.map

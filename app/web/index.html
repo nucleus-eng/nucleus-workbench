@@ -509,6 +509,69 @@
   }
   #analyze-record-empty { font-size: 13px; color: var(--ink-muted); }
 
+  /* ---------- Analyze screen: microscopy mode ---------- */
+  /* A second state for #analyze-side and #analyze-main, next to the plate
+     reader state above, switched by #analyze-screen's own `data-mode`
+     attribute so plain CSS handles which half shows -- host.js only
+     toggles that one attribute and manages the vizarr widget's own
+     lifecycle underneath it. */
+  #analyze-mode-toggle { margin-left: auto; }
+  #analyze-screen:not([data-mode="microscopy"]) #analyze-side-microscopy,
+  #analyze-screen:not([data-mode="microscopy"]) #analyze-main-microscopy { display: none; }
+  #analyze-screen[data-mode="microscopy"] #analyze-side-platereader,
+  #analyze-screen[data-mode="microscopy"] #analyze-main-platereader { display: none; }
+
+  #analyze-side-microscopy { display: flex; flex-direction: column; gap: 16px; }
+  #analyze-well-add { display: flex; flex-direction: column; gap: 6px; }
+  #analyze-well-add input {
+    font: inherit; font-size: 12px; padding: 5px 7px; border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm); background: var(--surface); color: inherit;
+  }
+  #analyze-well-list { display: flex; flex-direction: column; gap: 4px; }
+  .analyze-well-row {
+    display: flex; align-items: center; gap: 2px; border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+  }
+  .analyze-well-row.active { background: var(--surface); border-color: var(--border-strong); }
+  .analyze-well-row-open {
+    flex: 1; min-width: 0; text-align: left; font: inherit; font-size: 12px; padding: 5px 7px;
+    border: none; background: none; color: inherit; cursor: pointer; border-radius: var(--radius-sm);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .analyze-well-row-open:hover { background: var(--surface-hover); }
+  .analyze-well-row.active .analyze-well-row-open { font-weight: 650; }
+  .analyze-well-row-remove {
+    flex: none; font-size: 11px; color: var(--ink-muted); background: none; border: none;
+    cursor: pointer; padding: 4px 6px; border-radius: var(--radius-sm);
+  }
+  .analyze-well-row-remove:hover { color: var(--danger); background: var(--surface-hover); }
+  #analyze-well-empty { font-size: 12px; color: var(--ink-muted); }
+
+  #analyze-main-microscopy { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #analyze-microscopy-store-row {
+    flex: none; display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+  }
+  #analyze-microscopy-store-row label { font-size: 11px; color: var(--ink-muted); }
+  #analyze-store-input {
+    flex: 1; font: 11.5px/1.4 var(--font-mono); padding: 6px 8px; border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm); background: var(--surface); color: inherit;
+  }
+  #analyze-vizarr-mount {
+    flex: 1; min-height: 240px; border-radius: var(--radius-md); overflow: hidden;
+    background: #000; position: relative;
+    /* Vizarr's own Material-UI panel positions itself with `position: fixed`,
+       anchored to the viewport by default. `contain: layout` makes this
+       element the containing block for a fixed-position descendant instead
+       (a standard CSS trick, not vizarr-specific), so the panel stays
+       inside this box -- confirmed against a real store; without this rule
+       the panel renders pinned to the page's own top-left corner instead. */
+    contain: layout;
+  }
+  #analyze-vizarr-empty {
+    width: 100%; height: 100%; display: flex; align-items: center; justify-content: center;
+    color: var(--ink-muted); font-size: 13px; background: var(--surface-alt);
+  }
+
   /* ---------- Design screen: checker panel ---------- */
   #checker-panel {
     font-size: 12px; display: flex; flex-direction: column; gap: 6px;
@@ -733,24 +796,51 @@
         </div>
       </div>
     </div>
-    <div id="analyze-screen" class="screen">
+    <div id="analyze-screen" class="screen" data-mode="platereader">
       <div id="analyze-toolbar">
         <span id="analyze-status"></span>
+        <div class="filter-group" id="analyze-mode-toggle">
+          <button id="analyze-mode-platereader-btn" class="filter-pill active" type="button">Plate reader</button>
+          <button id="analyze-mode-microscopy-btn" class="filter-pill" type="button">Microscopy</button>
+        </div>
       </div>
       <div id="analyze-body">
         <div id="analyze-side">
-          <div id="analyze-record">
-            <p id="analyze-record-empty">No draft yet. Ask the assistant for a plot.</p>
+          <div id="analyze-side-platereader">
+            <div id="analyze-record">
+              <p id="analyze-record-empty">No draft yet. Ask the assistant for a plot.</p>
+            </div>
+            <div class="analyze-side-section">
+              <p class="analyze-kept-title">Earlier drafts, this session</p>
+              <div id="analyze-history-grid"></div>
+              <p class="note" id="analyze-history-empty" style="margin-top:8px;">Nothing earlier yet.</p>
+            </div>
+            <div class="analyze-side-section">
+              <p class="analyze-kept-title">Kept figures</p>
+              <div id="analyze-kept-grid"></div>
+              <p class="note" id="analyze-kept-empty" style="margin-top:8px;">None kept yet.</p>
+            </div>
           </div>
-          <div class="analyze-side-section">
-            <p class="analyze-kept-title">Earlier drafts, this session</p>
-            <div id="analyze-history-grid"></div>
-            <p class="note" id="analyze-history-empty" style="margin-top:8px;">Nothing earlier yet.</p>
-          </div>
-          <div class="analyze-side-section">
-            <p class="analyze-kept-title">Kept figures</p>
-            <div id="analyze-kept-grid"></div>
-            <p class="note" id="analyze-kept-empty" style="margin-top:8px;">None kept yet.</p>
+          <div id="analyze-side-microscopy">
+            <div class="analyze-side-section">
+              <p class="analyze-kept-title">Wells</p>
+              <form id="analyze-well-add">
+                <input id="analyze-well-label-input" type="text" placeholder="Label, e.g. D4" autocomplete="off" />
+                <input id="analyze-well-source-input" type="text" placeholder="Store URL" autocomplete="off" />
+                <input id="analyze-well-colors-input" type="text"
+                       placeholder="Colors, optional: 00FF00,FF0000" autocomplete="off" />
+                <input id="analyze-well-contrast-input" type="text"
+                       placeholder="Contrast, optional: 800-4000,1000-7000" autocomplete="off" />
+                <p class="note" style="margin:2px 0 0;">A store's own default contrast is usually the
+                  detector's full range, close to black for real signal. One color and one
+                  min-max pair per channel, in the store's own channel order, fixes that.</p>
+                <button id="analyze-well-add-btn" class="btn btn-sm" type="submit">Add well</button>
+              </form>
+            </div>
+            <div class="analyze-side-section">
+              <div id="analyze-well-list"></div>
+              <p class="note" id="analyze-well-empty" style="margin-top:8px;">No wells added yet.</p>
+            </div>
           </div>
         </div>
         <div class="analyze-col-resizer" id="analyze-resize-side" title="Drag to resize"></div>
@@ -768,23 +858,44 @@
         </div>
         <div class="analyze-col-resizer" id="analyze-resize-chat" title="Drag to resize"></div>
         <div id="analyze-main">
-          <div class="analyze-draft-header">
-            <div>
-              <span class="analyze-draft-title">Draft figure</span>
-              <span class="analyze-draft-subtitle" id="analyze-draft-subtitle">Not saved yet</span>
+          <div id="analyze-main-platereader">
+            <div class="analyze-draft-header">
+              <div>
+                <span class="analyze-draft-title">Draft figure</span>
+                <span class="analyze-draft-subtitle" id="analyze-draft-subtitle">Not saved yet</span>
+              </div>
+              <div class="analyze-draft-actions">
+                <button id="analyze-new-btn" class="btn" type="button">New analysis</button>
+                <button id="analyze-run-btn" class="btn" disabled>Run</button>
+                <button id="analyze-keep-btn" class="btn btn-dark" disabled>Keep figure</button>
+              </div>
             </div>
-            <div class="analyze-draft-actions">
-              <button id="analyze-new-btn" class="btn" type="button">New analysis</button>
-              <button id="analyze-run-btn" class="btn" disabled>Run</button>
-              <button id="analyze-keep-btn" class="btn btn-dark" disabled>Keep figure</button>
+            <div id="analyze-figure-pane">
+              <p id="analyze-draft-empty">Ask the assistant for a plot, or click New analysis, to see a figure here.</p>
+            </div>
+            <div class="analyze-row-resizer" id="analyze-resize-row" title="Drag to resize"></div>
+            <div id="analyze-code-pane">
+              <p id="analyze-code-empty" class="note">Nothing to run yet.</p>
             </div>
           </div>
-          <div id="analyze-figure-pane">
-            <p id="analyze-draft-empty">Ask the assistant for a plot, or click New analysis, to see a figure here.</p>
-          </div>
-          <div class="analyze-row-resizer" id="analyze-resize-row" title="Drag to resize"></div>
-          <div id="analyze-code-pane">
-            <p id="analyze-code-empty" class="note">Nothing to run yet.</p>
+          <div id="analyze-main-microscopy">
+            <div class="analyze-draft-header">
+              <div>
+                <span class="analyze-draft-title">Microscopy viewer</span>
+                <span class="analyze-draft-subtitle" id="analyze-microscopy-subtitle">No well open</span>
+              </div>
+              <div class="analyze-draft-actions">
+                <button id="analyze-vizarr-fit-btn" class="btn" type="button" disabled>Fit to view</button>
+              </div>
+            </div>
+            <div id="analyze-microscopy-store-row">
+              <label for="analyze-store-input">Store</label>
+              <input id="analyze-store-input" type="text" placeholder="https://…/store.zarr" autocomplete="off" />
+              <button id="analyze-store-load-btn" class="btn" type="button">Load</button>
+            </div>
+            <div id="analyze-vizarr-mount">
+              <p id="analyze-vizarr-empty">Add a well on the left, or paste a store URL above, to open a viewer here.</p>
+            </div>
           </div>
         </div>
       </div>

@@ -11,6 +11,7 @@ A container is one folder with a fixed shape:
   manifest.json
   experiment.md
   myst.yml
+  microscopy.json
   build/
     platemap.csv
     composition.csv
@@ -68,6 +69,25 @@ Resolved: `manifest.json`'s `mode` stays the one place this project decides plan
 One file per raw measurement. A `.ref` names the `instrument`, a specific model such as `synergy2`, and an `instrument_class`, either `platereader` or `microscope`. That class feeds `check-platemap.py --instrument` directly. A `.ref` also names a `read_type`, and a `file` block. The `file` block holds either a `path` (local) or a `url`, plus a `sha256` checksum. The `.ref` also names the `platemap` it belongs to. A relative `path` resolves against the `.ref` file's own folder, not the container root. Getting this wrong fails silently until something actually reads the file. Phase 2's implementation needs to resolve the path and make sure it exists at write time, not leave it to be discovered later.
 
 Resolved: this stays file-relative, on purpose, since a desktop app can always find a file's own folder without caring what directory the app itself launched from. `build-platemap`'s own `source`/`recipe` pins resolve differently, against wherever `check-platemap.py` is invoked from. That convention was written for a command run by hand from a repository root. Changing that tool is not this project's call. When Phase 2 shells out to it, the app sets the subprocess's working directory to the container root explicitly. It does not depend on wherever the app itself happened to start. Even a pin whose path does not resolve is not a failure: `check-platemap.py` treats that case as informational, since the `blob` carries the pin's real identity.
+
+## microscopy.json
+
+A list of named wells a scientist points the Analyze microscopy viewer at: `{"wells":
+[{"label": "D4", "source": "https://…/SH-0925-D4_….zarr/D/4/0", "colors": ["00FF00",
+"FF0000"], "contrast_limits": [[800, 4000], [1000, 7000]]}, …]}`. `label` is whatever a
+scientist calls the well in the picker. `source` is the exact URL vizarr's own `addImage`
+takes, a full OME-Zarr store, or one well's own path inside an OME-NGFF plate store.
+`colors` and `contrast_limits` are both optional, one entry per channel, in the store's own
+channel order. Left out, a well opens at whatever color and contrast window the store's own
+`omero` metadata carries. A real acquisition tends to set that to the detector's full range,
+far wider than where real signal sits. This file is absent until a scientist adds a first
+well, same as `measurements/` before a first measurement is attached.
+
+Resolved: this is a new file, not an entry under `measurements/*.ref`, on purpose. A `.ref`
+names one downloadable file and a hash of its exact bytes. A zarr store is a tree of many
+small chunk files, not one, so nothing in that format applies to it. This file also never
+copies or downloads anything: the app's own server has no code path that fetches a vizarr
+source URL, and the data stays wherever it is already hosted.
 
 ## figures/fig-NN.json
 

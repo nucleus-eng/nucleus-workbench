@@ -4,6 +4,7 @@
 // returned. See PHASE2-SCOPE.md.
 
 import widget from "../../plugins/platemap/platemap-widget.mjs";
+import vizarrWidget from "../../plugins/vizarr/vizarr-viewer.mjs";
 
 const DEFAULT_CONTAINER = "examples/20260925-dna-titration";
 const CONTAINER = new URLSearchParams(location.search).get("container") ?? DEFAULT_CONTAINER;
@@ -966,6 +967,33 @@ async function main() {
   const analyzeHistoryEmpty = document.getElementById("analyze-history-empty");
   const analyzeRecord = document.getElementById("analyze-record");
 
+  // Microscopy mode: a second, independent view inside Analyze, toggled by
+  // #analyze-screen's own `data-mode` attribute (see the CSS). vizarr's own
+  // viewer renders blank for good if it is created while its container is
+  // hidden and never re-measures, so this mounts it only while microscopy
+  // mode is the visible one, and tears it down on every switch away -- never
+  // just hides it -- so the next switch back always creates it fresh.
+  const analyzeScreen = document.getElementById("analyze-screen");
+  const analyzeModePlatereaderBtn = document.getElementById("analyze-mode-platereader-btn");
+  const analyzeModeMicroscopyBtn = document.getElementById("analyze-mode-microscopy-btn");
+  const analyzeWellAddForm = document.getElementById("analyze-well-add");
+  const analyzeWellLabelInput = document.getElementById("analyze-well-label-input");
+  const analyzeWellSourceInput = document.getElementById("analyze-well-source-input");
+  const analyzeWellColorsInput = document.getElementById("analyze-well-colors-input");
+  const analyzeWellContrastInput = document.getElementById("analyze-well-contrast-input");
+  const analyzeWellList = document.getElementById("analyze-well-list");
+  const analyzeWellEmpty = document.getElementById("analyze-well-empty");
+  const analyzeStoreInput = document.getElementById("analyze-store-input");
+  const analyzeStoreLoadBtn = document.getElementById("analyze-store-load-btn");
+  const analyzeVizarrMount = document.getElementById("analyze-vizarr-mount");
+  const analyzeVizarrFitBtn = document.getElementById("analyze-vizarr-fit-btn");
+  const analyzeMicroscopySubtitle = document.getElementById("analyze-microscopy-subtitle");
+
+  let microscopyWells = [];
+  let microscopyActiveLabel = null;
+  let vizarrTeardown = null; // render()'s own cleanup function, or null while nothing is mounted
+  let vizarrMountGeneration = 0; // bumped on every unmount, to catch a render() that resolves late
+
   let analyzeWs = null;
   let analyzeAssistantTurnDiv = null;
   let analyzeExperimentId = null;
@@ -1259,6 +1287,203 @@ async function main() {
     }
   }
 
+  function renderMicroscopyWells() {
+    analyzeWellList.innerHTML = "";
+    analyzeWellEmpty.style.display = microscopyWells.length ? "none" : "block";
+    for (const well of microscopyWells) {
+      const row = document.createElement("div");
+      row.className = "analyze-well-row" + (well.label === microscopyActiveLabel ? " active" : "");
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "analyze-well-row-open";
+      openBtn.textContent = well.label;
+      openBtn.title = well.source;
+      openBtn.addEventListener("click", () => openMicroscopyWell(well));
+      row.appendChild(openBtn);
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "analyze-well-row-remove";
+      removeBtn.textContent = "×";
+      removeBtn.setAttribute("aria-label", `Remove well ${well.label}`);
+      removeBtn.addEventListener("click", () => removeMicroscopyWell(well.label));
+      row.appendChild(removeBtn);
+
+      analyzeWellList.appendChild(row);
+    }
+  }
+
+  async function loadMicroscopyState() {
+    try {
+      const state = await api(`/api/microscopy?container=${encodeURIComponent(CONTAINER)}`);
+      microscopyWells = state.wells || [];
+      renderMicroscopyWells();
+    } catch (err) {
+      analyzeWellEmpty.textContent = `Could not load wells: ${err.message}`;
+      analyzeWellEmpty.style.display = "block";
+    }
+  }
+
+  // The vendored vizarr viewer sizes its own canvas against its container's
+  // size at the moment it is created, and never measures it again, so a
+  // mount while #analyze-main-microscopy is hidden (behind the plate-reader
+  // toggle state) would render blank for good. unmountVizarr always runs
+  // before a new mount and on every switch away from microscopy mode.
+  async function unmountVizarr() {
+    vizarrMountGeneration += 1; // supersede any render() still in flight
+    if (!vizarrTeardown) return;
+    const teardown = vizarrTeardown;
+    vizarrTeardown = null;
+    await teardown();
+    // The wrapper's own cleanup destroys vizarr's canvas but never removes
+    // the <div> it created inside el, so this mount would otherwise keep an
+    // empty husk element around between viewers.
+    analyzeVizarrMount.innerHTML = "";
+    analyzeVizarrFitBtn.disabled = true;
+  }
+
+  async function mountVizarrSource(source, colors, contrast_limits) {
+    await unmountVizarr();
+    const generation = vizarrMountGeneration;
+    // unmountVizarr only clears the mount once something it tore down was
+    // there. The very first call in a session has nothing to tear down, so
+    // the mount still carries its static placeholder markup from
+    // index.html at that point -- clear it here too, unconditionally,
+    // before deciding what belongs in the mount next.
+    analyzeVizarrMount.innerHTML = "";
+    if (!source) {
+      const empty = document.createElement("p");
+      empty.id = "analyze-vizarr-empty";
+      empty.textContent = "Add a well on the left, or paste a store URL above, to open a viewer here.";
+      analyzeVizarrMount.appendChild(empty);
+      return;
+    }
+    try {
+      const model = makeModel({ source, height: "100%", menuOpen: true, colors, contrast_limits });
+      const teardown = await vizarrWidget.render({ model, el: analyzeVizarrMount });
+      // A later switch away (or to a different well) ran while this render()
+      // was still in flight: its own unmountVizarr already bumped the
+      // generation and cannot have seen this teardown, so run it now instead
+      // of leaking a mounted viewer nothing will ever clean up.
+      if (generation !== vizarrMountGeneration) {
+        await teardown();
+        return;
+      }
+      vizarrTeardown = teardown;
+      analyzeVizarrFitBtn.disabled = false;
+    } catch (err) {
+      analyzeVizarrMount.innerHTML = "";
+      const errorEl = document.createElement("p");
+      errorEl.id = "analyze-vizarr-empty";
+      errorEl.textContent = `Could not open that store: ${err.message}`;
+      analyzeVizarrMount.appendChild(errorEl);
+    }
+  }
+
+  function openMicroscopyWell(well) {
+    microscopyActiveLabel = well.label;
+    analyzeStoreInput.value = well.source;
+    analyzeMicroscopySubtitle.textContent = well.label;
+    renderMicroscopyWells();
+    mountVizarrSource(well.source, well.colors, well.contrast_limits);
+  }
+
+  // "00FF00,FF0000" -> ["00FF00","FF0000"]; blank -> undefined, so a well
+  // with no colors of its own does not send an empty list that would
+  // overwrite one already saved for it.
+  function parseColors(text) {
+    const parts = text.split(",").map((s) => s.trim()).filter(Boolean);
+    return parts.length ? parts : undefined;
+  }
+
+  // "800-4000,1000-7000" -> [[800,4000],[1000,7000]]; throws on anything
+  // that is not a clean list of min-max pairs, so a typo is caught before
+  // it is saved rather than silently sent as nonsense.
+  function parseContrastLimits(text) {
+    const parts = text.split(",").map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) return undefined;
+    return parts.map((part) => {
+      const m = /^(-?\d+)\s*-\s*(-?\d+)$/.exec(part);
+      if (!m) throw new Error(`"${part}" is not a min-max pair like 800-4000`);
+      return [parseInt(m[1], 10), parseInt(m[2], 10)];
+    });
+  }
+
+  analyzeWellAddForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const label = analyzeWellLabelInput.value.trim();
+    const source = analyzeWellSourceInput.value.trim();
+    if (!label || !source) return;
+    let colors, contrast_limits;
+    try {
+      colors = parseColors(analyzeWellColorsInput.value);
+      contrast_limits = parseContrastLimits(analyzeWellContrastInput.value);
+    } catch (err) {
+      analyzeWellEmpty.textContent = err.message;
+      analyzeWellEmpty.style.display = "block";
+      return;
+    }
+    try {
+      const state = await api("/api/microscopy/well", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER, label, source, colors, contrast_limits }),
+      });
+      microscopyWells = state.wells || [];
+      analyzeWellLabelInput.value = "";
+      analyzeWellSourceInput.value = "";
+      analyzeWellColorsInput.value = "";
+      analyzeWellContrastInput.value = "";
+      renderMicroscopyWells();
+    } catch (err) {
+      analyzeWellEmpty.textContent = `Could not add that well: ${err.message}`;
+      analyzeWellEmpty.style.display = "block";
+    }
+  });
+
+  async function removeMicroscopyWell(label) {
+    const state = await api("/api/microscopy/well", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ container: CONTAINER, label, source: "" }),
+    });
+    microscopyWells = state.wells || [];
+    if (microscopyActiveLabel === label) {
+      microscopyActiveLabel = null;
+      analyzeMicroscopySubtitle.textContent = "No well open";
+      mountVizarrSource(null);
+    }
+    renderMicroscopyWells();
+  }
+
+  analyzeStoreLoadBtn.addEventListener("click", () => {
+    microscopyActiveLabel = null;
+    const source = analyzeStoreInput.value.trim();
+    analyzeMicroscopySubtitle.textContent = source || "No well open";
+    renderMicroscopyWells();
+    mountVizarrSource(source);
+  });
+
+  analyzeVizarrFitBtn.addEventListener("click", () => vizarrTeardown?.fitToView?.());
+
+  function setAnalyzeMode(mode) {
+    analyzeScreen.dataset.mode = mode;
+    analyzeModePlatereaderBtn.classList.toggle("active", mode === "platereader");
+    analyzeModeMicroscopyBtn.classList.toggle("active", mode === "microscopy");
+    if (mode !== "microscopy") {
+      unmountVizarr();
+    } else if (!vizarrTeardown) {
+      // Switched into microscopy with nothing open (a fresh session, or a
+      // well closed by switching away earlier): show the hint again rather
+      // than leaving the mount empty, since nothing else repopulates it.
+      mountVizarrSource(null);
+    }
+  }
+
+  analyzeModePlatereaderBtn.addEventListener("click", () => setAnalyzeMode("platereader"));
+  analyzeModeMicroscopyBtn.addEventListener("click", () => setAnalyzeMode("microscopy"));
+
   function connectAnalyzeChat() {
     // Same reasoning as connectWriteChat: skip a connection attempt doomed
     // to the server's own "no key configured" error, since the credential
@@ -1293,6 +1518,7 @@ async function main() {
   document.getElementById("nav-analyze-btn").addEventListener("click", () => {
     showScreen("analyze");
     loadAnalyzeState();
+    loadMicroscopyState();
     connectAnalyzeChat();
   });
 
