@@ -987,12 +987,21 @@ async function main() {
   const analyzeStoreLoadBtn = document.getElementById("analyze-store-load-btn");
   const analyzeVizarrMount = document.getElementById("analyze-vizarr-mount");
   const analyzeVizarrFitBtn = document.getElementById("analyze-vizarr-fit-btn");
+  const analyzeVizarrSelectBtn = document.getElementById("analyze-vizarr-select-btn");
+  const analyzeVizarrSelectOverlay = document.getElementById("analyze-vizarr-select-overlay");
+  const analyzeVizarrSelectRect = document.getElementById("analyze-vizarr-select-rect");
+  const analyzeCropExportForm = document.getElementById("analyze-crop-export-form");
+  const analyzeCropNameInput = document.getElementById("analyze-crop-name-input");
+  const analyzeCropCaptionInput = document.getElementById("analyze-crop-caption-input");
+  const analyzeCropCancelBtn = document.getElementById("analyze-crop-cancel-btn");
   const analyzeMicroscopySubtitle = document.getElementById("analyze-microscopy-subtitle");
 
   let microscopyWells = [];
   let microscopyActiveLabel = null;
   let vizarrTeardown = null; // render()'s own cleanup function, or null while nothing is mounted
   let vizarrMountGeneration = 0; // bumped on every unmount, to catch a render() that resolves late
+  let cropSelection = null; // [x0,y0,x1,y1] in the open well's own s0 pixel coordinates, once dragged
+  let cropDragStart = null; // {x,y} in screen (clientX/Y) coordinates, while a drag is in progress
 
   let analyzeWs = null;
   let analyzeAssistantTurnDiv = null;
@@ -1140,30 +1149,45 @@ async function main() {
     for (const fig of kept) {
       const card = document.createElement("div");
       card.className = "analyze-kept-card";
-      card.title = `${fig.caption || fig.output_name} (click to reopen its analysis)`;
-      card.addEventListener("click", async () => {
-        analyzeStatus.textContent = "Loading this figure's analysis…";
-        try {
-          const res = await fetch(containerUrl(fig.py));
-          if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-          const script = await res.text();
-          analyzeStatus.textContent = "";
-          enterCodeEditSession(
-            script,
-            {
-              output_name: fig.output_name,
-              caption: fig.caption || "",
-              conditions_shown: fig.conditions_shown || [],
-            },
-            `Editing ${fig.output_name}`,
-            fig.svg
-          );
-        } catch (err) {
-          analyzeStatus.textContent = `Could not load that figure's script: ${err.message}`;
-        }
-      });
+      if (fig.kind === "microscopy") {
+        // No plate-reader code to reopen for a crop -- reopens the same
+        // well in the microscopy viewer instead, so clicking it is still
+        // useful, just not the plate-reader edit session.
+        card.title = `${fig.caption || fig.output_name} (click to reopen this well)`;
+        card.addEventListener("click", () => {
+          setAnalyzeMode("microscopy");
+          microscopyActiveLabel = fig.well_label;
+          analyzeStoreInput.value = fig.source || "";
+          analyzeMicroscopySubtitle.textContent = fig.well_label || "";
+          renderMicroscopyWells();
+          mountVizarrSource(fig.source, fig.colors, fig.contrast_limits);
+        });
+      } else {
+        card.title = `${fig.caption || fig.output_name} (click to reopen its analysis)`;
+        card.addEventListener("click", async () => {
+          analyzeStatus.textContent = "Loading this figure's analysis…";
+          try {
+            const res = await fetch(containerUrl(fig.py));
+            if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+            const script = await res.text();
+            analyzeStatus.textContent = "";
+            enterCodeEditSession(
+              script,
+              {
+                output_name: fig.output_name,
+                caption: fig.caption || "",
+                conditions_shown: fig.conditions_shown || [],
+              },
+              `Editing ${fig.output_name}`,
+              fig.image
+            );
+          } catch (err) {
+            analyzeStatus.textContent = `Could not load that figure's script: ${err.message}`;
+          }
+        });
+      }
       const img = document.createElement("img");
-      img.src = containerUrl(fig.svg);
+      img.src = containerUrl(fig.image);
       img.alt = fig.caption || fig.output_name;
       card.appendChild(img);
       const label = document.createElement("div");
@@ -1341,6 +1365,8 @@ async function main() {
     // empty husk element around between viewers.
     analyzeVizarrMount.innerHTML = "";
     analyzeVizarrFitBtn.disabled = true;
+    analyzeVizarrSelectBtn.disabled = true;
+    exitSelectMode();
   }
 
   async function mountVizarrSource(source, colors, contrast_limits) {
@@ -1372,6 +1398,10 @@ async function main() {
       }
       vizarrTeardown = teardown;
       analyzeVizarrFitBtn.disabled = false;
+      // Exporting needs a saved well's own colors/contrast_limits
+      // (export_microscopy_crop looks it up by label), which a bare
+      // Store+Load source does not have.
+      analyzeVizarrSelectBtn.disabled = !microscopyActiveLabel;
     } catch (err) {
       analyzeVizarrMount.innerHTML = "";
       const errorEl = document.createElement("p");
@@ -1466,6 +1496,133 @@ async function main() {
   });
 
   analyzeVizarrFitBtn.addEventListener("click", () => vizarrTeardown?.fitToView?.());
+
+  // Converts a dragged screen rectangle to the open well's own full-resolution
+  // (s0) pixel coordinates, the same space vizarr's own `target` uses (see
+  // vizarr-viewer.mjs's getViewState doc comment for the zoom convention this
+  // inverts): screenCssPx = dataPx * 2**zoom, origin at the canvas's own
+  // CSS-pixel center.
+  function screenRectToDataBbox(screenRect) {
+    const canvas = analyzeVizarrMount.querySelector("canvas");
+    const viewState = vizarrTeardown?.getViewState?.();
+    if (!canvas || !viewState) return null;
+    const canvasRect = canvas.getBoundingClientRect();
+    const cssPxPerDataUnit = 2 ** viewState.zoom;
+    const toData = (clientX, clientY) => [
+      viewState.target[0] + (clientX - canvasRect.left - canvasRect.width / 2) / cssPxPerDataUnit,
+      viewState.target[1] + (clientY - canvasRect.top - canvasRect.height / 2) / cssPxPerDataUnit,
+    ];
+    const [dataX0, dataY0] = toData(screenRect.left, screenRect.top);
+    const [dataX1, dataY1] = toData(screenRect.right, screenRect.bottom);
+    return [
+      Math.round(Math.min(dataX0, dataX1)),
+      Math.round(Math.min(dataY0, dataY1)),
+      Math.round(Math.max(dataX0, dataX1)),
+      Math.round(Math.max(dataY0, dataY1)),
+    ];
+  }
+
+  function exitSelectMode() {
+    analyzeVizarrSelectOverlay.classList.remove("active");
+    analyzeVizarrSelectRect.style.display = "none";
+    analyzeCropExportForm.style.display = "none";
+    analyzeCropNameInput.value = "";
+    analyzeCropCaptionInput.value = "";
+    cropSelection = null;
+    cropDragStart = null;
+    analyzeVizarrSelectBtn.textContent = "Select region";
+  }
+
+  analyzeVizarrSelectBtn.addEventListener("click", () => {
+    const entering = !analyzeVizarrSelectOverlay.classList.contains("active");
+    exitSelectMode();
+    if (entering) {
+      analyzeVizarrSelectOverlay.classList.add("active");
+      analyzeVizarrSelectBtn.textContent = "Cancel selecting";
+    }
+  });
+
+  analyzeVizarrSelectOverlay.addEventListener("mousedown", (event) => {
+    const overlayRect = analyzeVizarrSelectOverlay.getBoundingClientRect();
+    cropDragStart = { x: event.clientX, y: event.clientY };
+    Object.assign(analyzeVizarrSelectRect.style, {
+      left: `${event.clientX - overlayRect.left}px`,
+      top: `${event.clientY - overlayRect.top}px`,
+      width: "0px",
+      height: "0px",
+      display: "block",
+    });
+    analyzeCropExportForm.style.display = "none";
+  });
+
+  analyzeVizarrSelectOverlay.addEventListener("mousemove", (event) => {
+    if (!cropDragStart) return;
+    const overlayRect = analyzeVizarrSelectOverlay.getBoundingClientRect();
+    Object.assign(analyzeVizarrSelectRect.style, {
+      left: `${Math.min(cropDragStart.x, event.clientX) - overlayRect.left}px`,
+      top: `${Math.min(cropDragStart.y, event.clientY) - overlayRect.top}px`,
+      width: `${Math.abs(event.clientX - cropDragStart.x)}px`,
+      height: `${Math.abs(event.clientY - cropDragStart.y)}px`,
+    });
+  });
+
+  analyzeVizarrSelectOverlay.addEventListener("mouseup", (event) => {
+    if (!cropDragStart) return;
+    const start = cropDragStart;
+    cropDragStart = null;
+    const screenRect = {
+      left: Math.min(start.x, event.clientX),
+      right: Math.max(start.x, event.clientX),
+      top: Math.min(start.y, event.clientY),
+      bottom: Math.max(start.y, event.clientY),
+    };
+    // Too small to be an intentional drag -- a plain click on the overlay,
+    // not a selection.
+    if (screenRect.right - screenRect.left < 8 || screenRect.bottom - screenRect.top < 8) {
+      analyzeVizarrSelectRect.style.display = "none";
+      return;
+    }
+    cropSelection = screenRectToDataBbox(screenRect);
+    if (!cropSelection) {
+      analyzeStatus.textContent = "Could not read the current view to place that selection.";
+      return;
+    }
+    analyzeCropExportForm.style.display = "flex";
+    analyzeCropNameInput.focus();
+  });
+
+  analyzeCropCancelBtn.addEventListener("click", () => {
+    analyzeVizarrSelectRect.style.display = "none";
+    analyzeCropExportForm.style.display = "none";
+    cropSelection = null;
+  });
+
+  analyzeCropExportForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!cropSelection || !microscopyActiveLabel) return;
+    const outputName = analyzeCropNameInput.value.trim();
+    if (!outputName) return;
+    const caption = analyzeCropCaptionInput.value.trim();
+    analyzeStatus.textContent = "Exporting this region…";
+    try {
+      await api("/api/microscopy/crop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          container: CONTAINER,
+          well_label: microscopyActiveLabel,
+          bbox: cropSelection,
+          output_name: outputName,
+          caption,
+        }),
+      });
+      analyzeStatus.textContent = "";
+      exitSelectMode();
+      await loadAnalyzeState();
+    } catch (err) {
+      analyzeStatus.textContent = `Could not export that region: ${err.message}`;
+    }
+  });
 
   function setAnalyzeMode(mode) {
     analyzeScreen.dataset.mode = mode;

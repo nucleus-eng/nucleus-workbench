@@ -179,7 +179,13 @@ export default {
     // vizarr's own original default every time. A later, separate call
     // (the button) always worked. Queuing this one as a new task, not a
     // microtask, puts it safely after whatever vizarr's own init does next.
+    // Tracked on every change, not just the first, so a caller can convert a
+    // screen position to this source's own pixel coordinates (a dragged
+    // selection box, for the crop-to-PNG export) against whatever the
+    // scientist is currently looking at, not just the state at mount time.
+    let currentViewState = null;
     viewer.on('viewStateChange', (vs) => {
+      currentViewState = vs;
       if (contentCenter) return;
       contentCenter = vs.target;
       setTimeout(fitToView, 0);
@@ -200,12 +206,17 @@ export default {
       viewer.destroy?.();
     };
     // Attached to the returned function rather than returning {teardown,
-    // fitToView}: anywidget's own contract expects render() to return
+    // fitToView, ...}: anywidget's own contract expects render() to return
     // either nothing or a plain cleanup function, called as one. A real
     // anywidget host (myst-theme) only ever calls this as a function, so
-    // the extra property is invisible to it; app/web/host.js reads it to
-    // wire up its own "Fit" button.
+    // the extra properties are invisible to it; app/web/host.js reads them
+    // to wire up its own "Fit" button and region-export drag.
     teardown.fitToView = fitToView;
+    // (target, zoom), deck.gl's own OrthographicView state, or null before
+    // the first viewStateChange fires. zoom's own definition, confirmed live
+    // while building fitToView above: screenCssPx = dataPx * 2**zoom, origin
+    // at the canvas's own CSS-pixel center.
+    teardown.getViewState = () => currentViewState;
     return teardown;
   },
 };
