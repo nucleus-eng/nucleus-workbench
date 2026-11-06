@@ -42,18 +42,24 @@ import binascii
 import csv
 import datetime
 import hashlib
+import hmac
 import io
+import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 import uuid
+from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import openpyxl
 import yaml
@@ -67,9 +73,15 @@ from claude_agent_sdk import (
     create_sdk_mcp_server,
     tool,
 )
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+try:
+    import resource  # POSIX only -- absent on Windows, not a target host here
+except ImportError:
+    resource = None  # type: ignore[assignment]
 
 # Not covered by setting_sources, per the Agent SDK's own docs: auto memory
 # reads ~/.claude/projects/<project>/memory/ regardless. Disabled the same
@@ -96,7 +108,18 @@ def _data_root() -> Path:
     top-level JSON files. A signed `.app` bundle must not be written to, so a
     packaged build gets a real per-user directory instead; a dev checkout
     keeps using the repo root, exactly as before this split.
+
+    A third case, added for the Docker/Railway path in WEBHOST-SCOPE.md:
+    `NUCLEUS_BENCH_DATA_DIR`, set to a mounted volume's path, so the image's
+    own baked-in code and `examples/` stay read-only while experiments,
+    credentials, and usage survive a redeploy. Checked before `sys.frozen`,
+    since a container is never a frozen py2app build either way.
     """
+    env_root = os.environ.get("NUCLEUS_BENCH_DATA_DIR")
+    if env_root:
+        root = Path(env_root)
+        root.mkdir(parents=True, exist_ok=True)
+        return root
     if getattr(sys, "frozen", False):
         root = Path.home() / "Library" / "Application Support" / "Nucleus Bench"
         root.mkdir(parents=True, exist_ok=True)
@@ -221,6 +244,53 @@ def _require_anthropic_key() -> str:
     return key
 
 
+# WEBHOST-SCOPE.md central question 4: a soft spend cap on the one shared
+# Anthropic key, since nothing anywhere limited spend before this. Real
+# field, not guessed: `ResultMessage.total_cost_usd`, confirmed directly
+# against the installed `claude_agent_sdk`'s own types.py. Each of the three
+# chat websocket handlers adds its own ResultMessage's cost here, then
+# refuses the next turn once the running total crosses the configured cap --
+# never mid-turn, and never Analyze's plain "Run" button, which has no model
+# call behind it to meter. Scoped to this deployment's whole lifetime, not a
+# daily reset, matching the short, one-off test window this was built for.
+USAGE_PATH = DATA_ROOT / "usage.json"
+DEFAULT_SPEND_CAP_USD = 20.0
+
+
+def _read_usage() -> dict[str, Any]:
+    if not USAGE_PATH.is_file():
+        return {"total_cost_usd": 0.0}
+    return json.loads(USAGE_PATH.read_text(encoding="utf-8"))
+
+
+def _record_chat_cost(cost: float | None) -> None:
+    if not cost:
+        return
+    usage = _read_usage()
+    usage["total_cost_usd"] = usage.get("total_cost_usd", 0.0) + cost
+    USAGE_PATH.write_text(json.dumps(usage, indent=2) + "\n", encoding="utf-8")
+
+
+def get_spend_cap() -> float:
+    stored = _read_credentials().get("spend_cap_usd")
+    return float(stored) if stored is not None else DEFAULT_SPEND_CAP_USD
+
+
+def get_spend_status() -> dict[str, Any]:
+    spent = _read_usage().get("total_cost_usd", 0.0)
+    cap = get_spend_cap()
+    return {"spent_usd": round(spent, 4), "cap_usd": cap, "exceeded": spent >= cap}
+
+
+def set_spend_cap(cap_usd: float) -> dict[str, Any]:
+    if cap_usd <= 0:
+        raise HTTPException(400, "The cap must be a positive number.")
+    creds = _read_credentials()
+    creds["spend_cap_usd"] = cap_usd
+    _write_credentials(creds)
+    return get_spend_status()
+
+
 def get_github_credentials() -> tuple[str | None, str | None]:
     creds = _read_credentials()
     token = creds.get("github_token") or os.environ.get("GITHUB_TOKEN") or None
@@ -278,6 +348,167 @@ def _require_github_credentials() -> tuple[str, str]:
     return token, repo
 
 
+# WEBHOST-SCOPE.md central questions 2 and 3: a small access gate for a
+# web-hosted deployment reached by a few trusted testers over a link, not
+# real per-person accounts. Set only when NUCLEUS_BENCH_PASSPHRASE is
+# configured; unset (the desktop app, a plain local dev checkout), this
+# whole gate is a no-op, so nothing changes for an existing setup. A tester
+# enters the one shared passphrase plus a free-text name, checked against
+# nothing but used as the real key for their own chat session (see
+# _get_chat_session and friends below) and attached to their feedback.
+LOGIN_PASSPHRASE = os.environ.get("NUCLEUS_BENCH_PASSPHRASE")
+LOGIN_COOKIE_NAME = "nb_session"
+SESSION_SECRET_PATH = DATA_ROOT / "session_secret.txt"
+
+
+def _get_session_secret() -> bytes:
+    if SESSION_SECRET_PATH.is_file():
+        return SESSION_SECRET_PATH.read_text(encoding="utf-8").strip().encode("utf-8")
+    secret = secrets.token_hex(32)
+    SESSION_SECRET_PATH.write_text(secret, encoding="utf-8")
+    return secret.encode("utf-8")
+
+
+_SESSION_SECRET = _get_session_secret()
+
+
+def _sign_visitor_name(name: str) -> str:
+    encoded = base64.urlsafe_b64encode(name.encode("utf-8")).decode("ascii")
+    signature = hmac.new(_SESSION_SECRET, encoded.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{encoded}.{signature}"
+
+
+def _verify_session_cookie(value: str | None) -> str | None:
+    """Returns the visitor's own free-text name when `value` is a cookie
+    this process itself signed, else None. The name is a label, not a
+    credential -- nothing here checks it against a roster, per the
+    "per-person identity is not worth building" call in WEBHOST-SCOPE.md.
+    """
+    if not value or "." not in value:
+        return None
+    encoded, _, signature = value.rpartition(".")
+    expected = hmac.new(_SESSION_SECRET, encoded.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        return None
+    try:
+        return base64.urlsafe_b64decode(encoded.encode("ascii")).decode("utf-8")
+    except (ValueError, binascii.Error):
+        return None
+
+
+def _cookie_header_value(scope_headers: list[tuple[bytes, bytes]]) -> str | None:
+    for key, value in scope_headers:
+        if key == b"cookie":
+            return value.decode("latin-1")
+    return None
+
+
+def _visitor_from_cookie_header(cookie_header: str | None) -> str | None:
+    if not cookie_header:
+        return None
+    jar: SimpleCookie = SimpleCookie()
+    jar.load(cookie_header)
+    morsel = jar.get(LOGIN_COOKIE_NAME)
+    return _verify_session_cookie(morsel.value if morsel else None)
+
+
+def _visitor_from_request(request: Request) -> str | None:
+    return _verify_session_cookie(request.cookies.get(LOGIN_COOKIE_NAME))
+
+
+class _LoginGateMiddleware:
+    """Plain ASGI middleware, not `BaseHTTPMiddleware`, since a websocket
+    connection needs the same gate and Starlette's HTTP-only middleware base
+    never sees one. A no-op whenever LOGIN_PASSPHRASE is unset.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if not LOGIN_PASSPHRASE or scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path == "/login":
+            await self.app(scope, receive, send)
+            return
+        cookie_header = _cookie_header_value(scope.get("headers") or [])
+        if _visitor_from_cookie_header(cookie_header) is not None:
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 4401})
+            return
+        if path.startswith("/api") or path.startswith("/ws"):
+            response: Any = JSONResponse({"detail": "Not logged in. Open /login first."}, status_code=401)
+        else:
+            response = RedirectResponse("/login")
+        await response(scope, receive, send)
+
+
+LOGIN_PAGE_HTML = """<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nucleus Bench</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #0a0a09; color: #e7e7e5; }
+  form { width: 280px; display: flex; flex-direction: column; gap: 10px; }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  input { padding: 8px 10px; border-radius: 6px; border: 1px solid #333; background: #161615;
+    color: inherit; font: inherit; }
+  button { padding: 8px 10px; border-radius: 6px; border: none; background: #2563eb; color: #fff;
+    font: inherit; cursor: pointer; }
+  button:disabled { opacity: 0.6; cursor: default; }
+  #error { color: #f87171; font-size: 12.5px; min-height: 1em; }
+</style>
+</head>
+<body>
+<form id="login-form">
+  <h1>Nucleus Bench</h1>
+  <input id="passphrase" type="password" placeholder="Passphrase" autocomplete="off" required>
+  <input id="name" type="text" placeholder="Your name" autocomplete="off" required>
+  <button type="submit">Open</button>
+  <div id="error"></div>
+</form>
+<script>
+  const form = document.getElementById("login-form");
+  const errorEl = document.getElementById("error");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errorEl.textContent = "";
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      const res = await fetch("/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          passphrase: document.getElementById("passphrase").value,
+          name: document.getElementById("name").value,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `${res.status} ${res.statusText}`);
+      location.href = "/app/web/index.html";
+    } catch (err) {
+      errorEl.textContent = err.message;
+      button.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>"""
+
+
+class LoginRequest(BaseModel):
+    passphrase: str
+    name: str
+
+
 # A corner "Feedback" button, scoped deliberately small for its first pass:
 # a free-text note plus an optional thumbs up/down, stored locally only.
 # ANALYZE-FEEDBACK-SCOPE.md's own feedback half is superseded by this
@@ -301,8 +532,38 @@ def _write_feedback(entries: list[dict[str, Any]]) -> None:
     FEEDBACK_PATH.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
 
 
+# WEBHOST-SCOPE.md central question 5: a hosted tester's feedback.json lives
+# on a machine the user is not sitting at, so a webhook is the real
+# destination; the local file stays a backup, not a replacement. Reuses the
+# same plain urllib.request pattern push_pack() already uses for GitHub's
+# REST API, no new dependency.
+SLACK_FEEDBACK_WEBHOOK_URL = os.environ.get("SLACK_FEEDBACK_WEBHOOK_URL")
+
+
+def _post_slack_webhook(text: str) -> None:
+    if not SLACK_FEEDBACK_WEBHOOK_URL:
+        return
+    request = urllib.request.Request(
+        SLACK_FEEDBACK_WEBHOOK_URL,
+        data=json.dumps({"text": text}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10):
+            pass
+    except urllib.error.URLError:
+        # Best-effort only: feedback.json already has the entry regardless,
+        # so a dead or misconfigured webhook never loses a submission.
+        pass
+
+
 def add_feedback(
-    text: str, sentiment: str | None, screen: str | None, container: str | None
+    text: str,
+    sentiment: str | None,
+    screen: str | None,
+    container: str | None,
+    visitor: str | None = None,
 ) -> dict[str, Any]:
     text = text.strip()
     if not text:
@@ -313,11 +574,16 @@ def add_feedback(
         "sentiment": sentiment if sentiment in ("positive", "negative") else None,
         "screen": screen,
         "container": container,
+        "visitor": visitor,
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
     }
     entries = _read_feedback()
     entries.append(entry)
     _write_feedback(entries)
+    mood = {"positive": " [+]", "negative": " [-]"}.get(entry["sentiment"], "")
+    who = f" from {visitor}" if visitor else ""
+    where = f" on {screen}" if screen else ""
+    _post_slack_webhook(f"Nucleus Bench feedback{mood}{where}{who}: {text}")
     return entry
 
 
@@ -1116,18 +1382,25 @@ def _make_edit_tool(container: str, last_result: dict[str, Any]):
 # global session. Keyed by container path, created on first chat message,
 # left connected across turns so context carries without resending the
 # transcript by hand.
-_CHAT_SESSIONS: dict[str, ClaudeSDKClient] = {}
-_CHAT_LAST_EDIT: dict[str, dict[str, Any]] = {}
+# WEBHOST-SCOPE.md central question 3: keyed by (container, visitor), not
+# container alone, so two testers on the same example container no longer
+# share one ClaudeSDKClient and interleave turns in one chat log. `visitor`
+# is the login cookie's own free-text name; with the login gate off
+# (LOGIN_PASSPHRASE unset), every caller passes "", which collapses back to
+# today's single-session-per-container behavior exactly.
+_CHAT_SESSIONS: dict[tuple[str, str], ClaudeSDKClient] = {}
+_CHAT_LAST_EDIT: dict[tuple[str, str], dict[str, Any]] = {}
 
 
-async def _get_chat_session(container: str) -> ClaudeSDKClient:
-    if container in _CHAT_SESSIONS:
-        return _CHAT_SESSIONS[container]
+async def _get_chat_session(container: str, visitor: str = "") -> ClaudeSDKClient:
+    key = (container, visitor)
+    if key in _CHAT_SESSIONS:
+        return _CHAT_SESSIONS[key]
 
     api_key = _require_anthropic_key()
     container_dir = _container_dir(container)
     last_result: dict[str, Any] = {}
-    _CHAT_LAST_EDIT[container] = last_result
+    _CHAT_LAST_EDIT[key] = last_result
     edit_tool = _make_edit_tool(container, last_result)
     nucleus_bench_tools = create_sdk_mcp_server(
         name="nucleus_bench", version="0.1.0", tools=[edit_tool]
@@ -1160,7 +1433,7 @@ async def _get_chat_session(container: str) -> ClaudeSDKClient:
     )
     client = ClaudeSDKClient(options=options)
     await client.connect()
-    _CHAT_SESSIONS[container] = client
+    _CHAT_SESSIONS[key] = client
     return client
 
 
@@ -1222,6 +1495,70 @@ def build_preview(container: str) -> dict[str, Any]:
 CDK_PYTHON = DATA_ROOT / ".venv-cdk" / "bin" / "python3"
 CDK_TIMEOUT = 180  # CDK's own imports (torch, imaging libraries) are not fast to load
 
+# WEBHOST-SCOPE.md central question 2: every subprocess that runs script
+# content this app did not author itself (a CDK-generated figure, a
+# microscopy crop) goes through this one function, not a bare subprocess.run
+# call. A bare call inherits this whole process's own environment, handing a
+# script GITHUB_TOKEN and a stored ANTHROPIC_API_KEY (when it comes from the
+# environment rather than credentials.json) for the price of one
+# print(os.environ); this keeps only what the interpreter itself needs. It
+# also caps memory, generously, as a backstop against a runaway script, on
+# top of the timeout that already existed. Neither fix stops a script from
+# reading credentials.json directly off disk by path; that needs a real
+# OS-user boundary, named as an escalation path in WEBHOST-SCOPE.md, not
+# built in this pass.
+CDK_MEMORY_LIMIT_MB = 4096
+
+
+def _minimal_subprocess_env(**extra: str) -> dict[str, str]:
+    base = {
+        key: os.environ[key]
+        for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+        if key in os.environ
+    }
+    base.update(extra)
+    return base
+
+
+def _cdk_preexec_fn() -> Any:
+    if resource is None:  # Windows has no `resource` module; skip the cap there
+        return None
+    limit_bytes = CDK_MEMORY_LIMIT_MB * 1024 * 1024
+
+    def _apply() -> None:
+        # Real finding from testing this on macOS: Darwin's own setrlimit(2)
+        # rejects a finite RLIMIT_AS even when both the soft and hard limits
+        # already read as RLIM_INFINITY, raising "current limit exceeds
+        # maximum limit" -- a platform quirk, not a bug in the limit chosen.
+        # This runs after fork and before exec, so any exception here must
+        # never propagate: subprocess.run re-raises it in the parent and the
+        # script never runs at all, turning an optional backstop into a hard
+        # outage. Linux (the real deployment target) accepts this limit.
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
+        except (ValueError, OSError):
+            pass
+
+    return _apply
+
+
+def _run_cdk_subprocess(
+    args: list[str],
+    cwd: Path | None = None,
+    timeout: int = CDK_TIMEOUT,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=_minimal_subprocess_env(**(extra_env or {})),
+        preexec_fn=_cdk_preexec_fn(),
+    )
+
+
 CDK_API_GUIDANCE = (
     "Before writing plotting or statistics code by hand, check nucleus-cdk's own API for a "
     "higher-level method that already does it: PlateReaderData.plot() is a format-aware one-liner "
@@ -1258,10 +1595,8 @@ def _sha256_file(path: Path) -> str | None:
 
 def _cdk_version() -> str | None:
     try:
-        result = subprocess.run(
+        result = _run_cdk_subprocess(
             [str(CDK_PYTHON), "-c", "import importlib.metadata as m; print(m.version('nucleus-cdk'))"],
-            capture_output=True,
-            text=True,
             timeout=30,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired):
@@ -1285,13 +1620,7 @@ def _run_cdk_script_file(script_path: Path, cwd: Path, svg_path: Path) -> dict[s
     # this exact path, and the check below would wrongly call that success.
     svg_path.unlink(missing_ok=True)
     try:
-        result = subprocess.run(
-            [str(CDK_PYTHON), str(script_path)],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=CDK_TIMEOUT,
-        )
+        result = _run_cdk_subprocess([str(CDK_PYTHON), str(script_path)], cwd, CDK_TIMEOUT)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": f"the script did not finish within {CDK_TIMEOUT}s"}
     log = ((result.stdout or "") + (result.stderr or ""))[-4000:]
@@ -1528,6 +1857,29 @@ MICROSCOPY_FILENAME = "microscopy.json"
 _SOURCE_URL_RE = re.compile(r"^https?://", re.IGNORECASE)
 
 
+def _is_private_or_local_host(hostname: str) -> bool:
+    """True when `hostname` resolves to a private, loopback, link-local, or
+    otherwise internal address -- the common cloud metadata address,
+    169.254.169.254, included, since that falls under link-local. Checked at
+    well-save time (WEBHOST-SCOPE.md central question 2): `export_microscopy_
+    crop` later makes the server itself fetch this URL, with no further
+    check, so a tester otherwise needs nothing more than the ordinary
+    well-picker field to make the server request an internal address.
+    """
+    try:
+        infos = socket.getaddrinfo(hostname, None)
+    except socket.gaierror:
+        return True  # cannot resolve -- never worth fetching, treat as unsafe
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            continue
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return True
+    return False
+
+
 def get_microscopy_state(container: str) -> dict[str, Any]:
     """A plain list of {label, source} pairs a scientist has pointed the
     Analyze microscopy viewer at, one container_dir/microscopy.json per
@@ -1557,6 +1909,14 @@ def set_microscopy_well(
     source = source.strip()
     if source and not _SOURCE_URL_RE.match(source):
         raise HTTPException(400, "source must be an http:// or https:// URL")
+    if source:
+        hostname = urlparse(source).hostname
+        if not hostname or _is_private_or_local_host(hostname):
+            raise HTTPException(
+                400,
+                "This URL points at a private, local, or otherwise internal address, which "
+                "this app will not fetch.",
+            )
 
     container_dir = _container_dir(container)
     path = container_dir / MICROSCOPY_FILENAME
@@ -1646,13 +2006,11 @@ def export_microscopy_crop(
             500, f"no CDK interpreter at {CDK_PYTHON}. Install nucleus-cdk into .venv-cdk first."
         )
     try:
-        result = subprocess.run(
+        result = _run_cdk_subprocess(
             [str(CDK_PYTHON), str(script_path)],
-            cwd=container_dir,
-            capture_output=True,
-            text=True,
-            timeout=CDK_TIMEOUT,
-            env={**os.environ, "PYTHONPATH": MICROSCOPY_CROP_PYTHONPATH},
+            container_dir,
+            CDK_TIMEOUT,
+            extra_env={"PYTHONPATH": MICROSCOPY_CROP_PYTHONPATH},
         )
     except subprocess.TimeoutExpired:
         raise HTTPException(504, f"the crop script did not finish within {CDK_TIMEOUT}s")
@@ -1826,12 +2184,13 @@ def _make_cdk_tool(container: str):
     return run_cdk_analysis
 
 
-_WRITE_CHAT_SESSIONS: dict[str, ClaudeSDKClient] = {}
+_WRITE_CHAT_SESSIONS: dict[tuple[str, str], ClaudeSDKClient] = {}
 
 
-async def _get_write_chat_session(container: str) -> ClaudeSDKClient:
-    if container in _WRITE_CHAT_SESSIONS:
-        return _WRITE_CHAT_SESSIONS[container]
+async def _get_write_chat_session(container: str, visitor: str = "") -> ClaudeSDKClient:
+    key = (container, visitor)
+    if key in _WRITE_CHAT_SESSIONS:
+        return _WRITE_CHAT_SESSIONS[key]
 
     api_key = _require_anthropic_key()
     container_dir = _container_dir(container)
@@ -1850,7 +2209,7 @@ async def _get_write_chat_session(container: str) -> ClaudeSDKClient:
     )
     client = ClaudeSDKClient(options=options)
     await client.connect()
-    _WRITE_CHAT_SESSIONS[container] = client
+    _WRITE_CHAT_SESSIONS[key] = client
     return client
 
 
@@ -1894,12 +2253,13 @@ def _make_cdk_draft_tool(container: str):
     return run_cdk_draft_tool
 
 
-_ANALYZE_CHAT_SESSIONS: dict[str, ClaudeSDKClient] = {}
+_ANALYZE_CHAT_SESSIONS: dict[tuple[str, str], ClaudeSDKClient] = {}
 
 
-async def _get_analyze_chat_session(container: str) -> ClaudeSDKClient:
-    if container in _ANALYZE_CHAT_SESSIONS:
-        return _ANALYZE_CHAT_SESSIONS[container]
+async def _get_analyze_chat_session(container: str, visitor: str = "") -> ClaudeSDKClient:
+    key = (container, visitor)
+    if key in _ANALYZE_CHAT_SESSIONS:
+        return _ANALYZE_CHAT_SESSIONS[key]
 
     api_key = _require_anthropic_key()
     container_dir = _container_dir(container)
@@ -1918,7 +2278,7 @@ async def _get_analyze_chat_session(container: str) -> ClaudeSDKClient:
     )
     client = ClaudeSDKClient(options=options)
     await client.connect()
-    _ANALYZE_CHAT_SESSIONS[container] = client
+    _ANALYZE_CHAT_SESSIONS[key] = client
     return client
 
 
@@ -2113,6 +2473,32 @@ def push_pack(container: str, version: int | None = None) -> dict[str, Any]:
 
 
 app = FastAPI()
+app.add_middleware(_LoginGateMiddleware)
+
+
+@app.get("/login", response_class=HTMLResponse)
+def get_login_page() -> HTMLResponse:
+    return HTMLResponse(LOGIN_PAGE_HTML)
+
+
+@app.post("/login")
+def post_login(body: LoginRequest) -> JSONResponse:
+    if not LOGIN_PASSPHRASE:
+        raise HTTPException(404, "No passphrase is configured on this deployment.")
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "Enter a name.")
+    if body.passphrase != LOGIN_PASSPHRASE:
+        raise HTTPException(401, "That passphrase is not correct.")
+    response = JSONResponse({"ok": True, "name": name})
+    response.set_cookie(
+        LOGIN_COOKIE_NAME,
+        _sign_visitor_name(name),
+        httponly=True,
+        samesite="lax",
+        max_age=60 * 60 * 24 * 14,
+    )
+    return response
 
 
 class SetApiKeyRequest(BaseModel):
@@ -2314,9 +2700,25 @@ async def delete_github_settings() -> dict[str, Any]:
     return get_github_credential_status()
 
 
+class SetSpendCapRequest(BaseModel):
+    cap_usd: float
+
+
+@app.get("/api/settings/spend-cap")
+def get_spend_cap_endpoint() -> dict[str, Any]:
+    return get_spend_status()
+
+
+@app.post("/api/settings/spend-cap")
+def post_spend_cap_endpoint(body: SetSpendCapRequest) -> dict[str, Any]:
+    return set_spend_cap(body.cap_usd)
+
+
 @app.post("/api/feedback")
-def post_feedback(body: FeedbackRequest) -> dict[str, Any]:
-    return add_feedback(body.text, body.sentiment, body.screen, body.container)
+def post_feedback(body: FeedbackRequest, request: Request) -> dict[str, Any]:
+    return add_feedback(
+        body.text, body.sentiment, body.screen, body.container, visitor=_visitor_from_request(request)
+    )
 
 
 @app.get("/api/feedback")
@@ -2468,11 +2870,19 @@ def post_microscopy_crop(body: MicroscopyCropRequest) -> dict[str, Any]:
     )
 
 
+SPEND_CAP_MESSAGE = (
+    "This deployment has reached its configured spend cap. Chat is paused until the cap is "
+    "raised from Settings."
+)
+
+
 @app.websocket("/ws/chat")
 async def chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> None:
     await websocket.accept()
+    visitor = _verify_session_cookie(websocket.cookies.get(LOGIN_COOKIE_NAME)) or ""
+    key = (container, visitor)
     try:
-        client = await _get_chat_session(container)
+        client = await _get_chat_session(container, visitor)
     except HTTPException as exc:
         await websocket.send_json({"type": "error", "message": exc.detail})
         await websocket.close()
@@ -2481,6 +2891,9 @@ async def chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> N
     try:
         while True:
             user_text = await websocket.receive_text()
+            if get_spend_status()["exceeded"]:
+                await websocket.send_json({"type": "error", "message": SPEND_CAP_MESSAGE})
+                continue
             await client.query(user_text)
             async for message in client.receive_response():
                 if isinstance(message, AssistantMessage):
@@ -2492,13 +2905,14 @@ async def chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> N
                                 {"type": "tool_use", "name": block.name, "input": block.input}
                             )
                 elif isinstance(message, ResultMessage):
+                    _record_chat_cost(message.total_cost_usd)
                     # After any turn, resend the platemap state fresh, the same
                     # way the widget's own apply path does, so an edit the
                     # assistant made shows up without a second round trip.
                     # Prefer the edit tool's own result when this turn made
                     # one, since it carries this turn's findings too, which a
                     # plain re-read of the CSV would not reconstruct.
-                    last = _CHAT_LAST_EDIT.get(container, {}).pop("value", None)
+                    last = _CHAT_LAST_EDIT.get(key, {}).pop("value", None)
                     if last is not None:
                         await websocket.send_json({"type": "state", **last})
                     else:
@@ -2512,8 +2926,9 @@ async def chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> N
 @app.websocket("/ws/write-chat")
 async def write_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> None:
     await websocket.accept()
+    visitor = _verify_session_cookie(websocket.cookies.get(LOGIN_COOKIE_NAME)) or ""
     try:
-        client = await _get_write_chat_session(container)
+        client = await _get_write_chat_session(container, visitor)
     except HTTPException as exc:
         await websocket.send_json({"type": "error", "message": exc.detail})
         await websocket.close()
@@ -2522,6 +2937,9 @@ async def write_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER
     try:
         while True:
             user_text = await websocket.receive_text()
+            if get_spend_status()["exceeded"]:
+                await websocket.send_json({"type": "error", "message": SPEND_CAP_MESSAGE})
+                continue
             await client.query(user_text)
             async for message in client.receive_response():
                 if isinstance(message, AssistantMessage):
@@ -2533,6 +2951,7 @@ async def write_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER
                                 {"type": "tool_use", "name": block.name, "input": block.input}
                             )
                 elif isinstance(message, ResultMessage):
+                    _record_chat_cost(message.total_cost_usd)
                     # A figure may have been written this turn. The block
                     # panel does not track state of its own, so this just
                     # tells the frontend to re-fetch it rather than trying to
@@ -2545,8 +2964,9 @@ async def write_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER
 @app.websocket("/ws/analyze-chat")
 async def analyze_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> None:
     await websocket.accept()
+    visitor = _verify_session_cookie(websocket.cookies.get(LOGIN_COOKIE_NAME)) or ""
     try:
-        client = await _get_analyze_chat_session(container)
+        client = await _get_analyze_chat_session(container, visitor)
     except HTTPException as exc:
         await websocket.send_json({"type": "error", "message": exc.detail})
         await websocket.close()
@@ -2555,6 +2975,9 @@ async def analyze_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAIN
     try:
         while True:
             user_text = await websocket.receive_text()
+            if get_spend_status()["exceeded"]:
+                await websocket.send_json({"type": "error", "message": SPEND_CAP_MESSAGE})
+                continue
             await client.query(user_text)
             async for message in client.receive_response():
                 if isinstance(message, AssistantMessage):
@@ -2566,6 +2989,7 @@ async def analyze_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAIN
                                 {"type": "tool_use", "name": block.name, "input": block.input}
                             )
                 elif isinstance(message, ResultMessage):
+                    _record_chat_cost(message.total_cost_usd)
                     # The draft (or its absence, on a failed run) lives only
                     # on disk under _drafts/; the frontend re-fetches
                     # /api/analyze rather than carrying it through this

@@ -8,7 +8,10 @@ PHASE4-SCOPE.md
 TARGET-PRODUCT-PROFILE.md
 ANALYZE-FEEDBACK-SCOPE.md
 JUPYTER-EDITOR-SCOPE.md
+WEBHOST-SCOPE.md
+GITHUB-CONNECT-SCOPE.md
 VIZARR-SCOPE.md
+PUBLIC-ROADMAP.md
 
 # Contains real author emails and unpublished editorial review notes
 test-data/
@@ -34,6 +37,13 @@ _drafts/
 .venv-app/
 __pycache__/
 
+# py2app's own working directories (packaging/setup.py py2app), rebuilt on
+# demand from source -- not something to track. Anchored to the repo root:
+# unanchored, these would also hide any examples/<container>/build/ folder,
+# which is real tracked content, not scratch.
+/build/
+/dist/
+
 # Local Anthropic API key for the embedded Agent SDK chat sessions (the
 # "plain local key" half of PHASE2-SCOPE.md decision 3). Set from the app's
 # own Settings modal, read by app/server.py, never committed.
@@ -42,3 +52,9 @@ credentials.json
 # Personal notes-to-self from the in-app Feedback button. Not meant to ship;
 # may later feed a GitHub issue or a channel back to developers by hand.
 feedback.json
+
+# WEBHOST-SCOPE.md's small access gate: the HMAC secret this process signs
+# visitor-name cookies with (regenerated on demand, never shipped), and a
+# running total toward the configured spend cap.
+session_secret.txt
+usage.json

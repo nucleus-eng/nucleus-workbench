@@ -1,0 +1,19 @@
+# The web-hosted Docker image's own requirements, a trimmed copy of
+# app/requirements.txt. See WEBHOST-SCOPE.md for why a separate file: the
+# Docker image runs app/server.py directly with `uvicorn`, never
+# app/pywebview_main.py, so pywebview itself is left out on purpose. On
+# Linux, pywebview needs real system GTK/WebKit packages to install at all,
+# a real cost for a dependency this image never imports.
+anyio==4.15.1
+claude-agent-sdk==0.2.168
+fastapi==0.143.3
+httpx2==2.13.1
+mcp==2.3.0
+mcp-types==2.3.0
+openpyxl==3.1.5
+pydantic==2.14.1
+pydantic_core==2.50.1
+PyYAML==6.0.3
+sse-starlette==3.5.0
+starlette==1.8.0
+uvicorn==0.54.0

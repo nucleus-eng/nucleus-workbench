@@ -1,0 +1,32 @@
+# Rebuilt fresh inside the image; never copy the dev checkout's own venvs in.
+.venv-app/
+.venv-cdk/
+
+# Real author emails and unpublished editorial review notes (see .gitignore).
+test-data/
+
+# Scratch/build output, regenerated on demand, not part of the running app.
+_build/
+_packs/
+_drafts/
+build/
+dist/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Local secrets and per-deployment state -- never bake these into an image.
+credentials.json
+feedback.json
+session_secret.txt
+usage.json
+
+# Planning docs: large, text-only, not needed at runtime.
+*-SCOPE.md
+ROADMAP.md
+PUBLIC-ROADMAP.md
+TARGET-PRODUCT-PROFILE.md
+MANIFEST_V0.md
+wireframes/
+.git/
+.claude/
