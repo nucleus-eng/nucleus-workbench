@@ -50,7 +50,16 @@ function wellKeyFromId(well) {
 
 async function api(path, options) {
   const res = await fetch(path, options);
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${path}`);
+  if (!res.ok) {
+    // FastAPI sends {"detail": "..."}; show that text, which says what to do,
+    // instead of a bare "400 Bad Request for /api/push".
+    let detail = "";
+    try {
+      const body = await res.json();
+      detail = typeof body.detail === "string" ? body.detail : "";
+    } catch (err) {}
+    throw new Error(detail || `${res.status} ${res.statusText} for ${path}`);
+  }
   return res.json();
 }
 
@@ -60,6 +69,48 @@ async function api(path, options) {
 // needs this prefix to resolve against the repo-root static mount.
 function containerUrl(relativePath) {
   return `/${CONTAINER}/${relativePath}`;
+}
+
+let toastTimer = null;
+function showToast(text, ms = 9000) {
+  const el = document.getElementById("toast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), ms);
+}
+
+// Asks for a title and the kind of data (plate reader or microscopy). The
+// kind is fixed at creation, and decides which Analyze tools the experiment
+// shows, so it is asked here once instead of being guessed later.
+function askNewExperiment() {
+  return new Promise((resolve) => {
+    const dialog = document.getElementById("new-experiment-dialog");
+    const form = document.getElementById("new-experiment-form");
+    const titleInput = document.getElementById("new-experiment-title");
+    titleInput.value = "";
+    let result = null;
+    const onSubmit = (event) => {
+      event.preventDefault();
+      const title = titleInput.value.trim();
+      if (!title) return;
+      result = {
+        title,
+        readout: form.querySelector('input[name="new-experiment-readout"]:checked').value,
+      };
+      dialog.close();
+    };
+    const onCancel = () => dialog.close();
+    form.addEventListener("submit", onSubmit);
+    document.getElementById("new-experiment-cancel").addEventListener("click", onCancel);
+    dialog.addEventListener("close", () => {
+      form.removeEventListener("submit", onSubmit);
+      document.getElementById("new-experiment-cancel").removeEventListener("click", onCancel);
+      resolve(result);
+    }, { once: true });
+    dialog.showModal();
+    titleInput.focus();
+  });
 }
 
 async function main() {
@@ -75,9 +126,11 @@ async function main() {
   // catalog overlay below (added 2026-10-19) rather than replaced by it: this
   // is faster once a scientist already knows which container they want.
   const experimentPicker = document.getElementById("experiment-picker");
+  let currentReadout = "platereader";
   try {
     const experiments = await api("/api/experiments");
     for (const exp of experiments) {
+      if (exp.container === CONTAINER && exp.readout) currentReadout = exp.readout;
       const option = document.createElement("option");
       option.value = exp.container;
       option.textContent = `${exp.title ?? exp.container} (v${exp.version ?? "?"})`;
@@ -87,20 +140,25 @@ async function main() {
   } catch (err) {
     console.error("Could not load the experiment list:", err);
   }
+  // The declared kind of data decides which Analyze tools show (the image
+  // viewer only for microscopy) and what a newly attached measurement is.
+  document.getElementById("analyze-screen").dataset.readout = currentReadout;
+  document.getElementById("measurement-instrument-class").value =
+    currentReadout === "microscopy" ? "microscope" : "platereader";
   experimentPicker.addEventListener("change", () => {
     if (experimentPicker.value) gotoContainer(experimentPicker.value);
   });
 
   const newExperimentBtn = document.getElementById("new-experiment-btn");
   newExperimentBtn.addEventListener("click", async () => {
-    const title = prompt("Experiment title:");
-    if (!title) return;
+    const choice = await askNewExperiment();
+    if (!choice) return;
     newExperimentBtn.disabled = true;
     try {
       const created = await api("/api/experiments", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title }),
+        body: JSON.stringify(choice),
       });
       gotoContainer(created.container);
     } catch (err) {
@@ -567,6 +625,7 @@ async function main() {
         `${currentProject.experiments.length === 1 ? "" : "s"}` +
         (extra ? ` · ${extra} also in another project` : "");
       renderProjectHomeExperiments();
+      renderProjectSequences();
       exitProjectNotesEditMode();
       renderProjectNotesView();
     } catch (err) {
@@ -574,19 +633,146 @@ async function main() {
     }
   }
 
+  // Sequences: kept with the project, offered in Write as a map to insert.
+  const projectSequencesList = document.getElementById("project-sequences-list");
+  const projectSequenceUrl = document.getElementById("project-sequence-url");
+  const projectSequenceStatus = document.getElementById("project-sequence-status");
+  const projectSequenceFile = document.getElementById("project-sequence-file");
+
+  // Loaded on first use, so the page does not fetch the viewer's code until a
+  // project actually has a sequence to draw.
+  let seqvizWidgetPromise = null;
+  async function mountSequenceThumbnail(el, seq) {
+    el.textContent = "…";
+    try {
+      seqvizWidgetPromise ||= import("../../plugins/seqviz/seqviz-widget.mjs");
+      const widget = (await seqvizWidgetPromise).default;
+      const text = await (await fetch(
+        `/api/project/sequence-file?project=${encodeURIComponent(currentProject.name)}&filename=${encodeURIComponent(seq.filename)}`
+      )).text();
+      // Drawn at a normal size, then scaled down: the viewer's labels need room.
+      const data = { name: "", fileName: seq.filename, file: text, viewer: "circular", height: "440px" };
+      el.textContent = "";
+      const inner = document.createElement("div");
+      inner.style.cssText = "width:440px;height:440px;flex:none;transform:scale(0.38);transform-origin:center;pointer-events:none;";
+      el.appendChild(inner);
+      await widget.render({ model: { get: (key) => data[key] }, el: inner });
+    } catch (err) {
+      el.textContent = "No preview";
+      el.title = String(err);
+    }
+  }
+
+  function renderProjectSequences() {
+    projectSequencesList.innerHTML = "";
+    const sequences = currentProject.sequences || [];
+    if (!sequences.length) {
+      const empty = document.createElement("p");
+      empty.className = "project-home-empty";
+      empty.textContent = "No sequences yet. Paste a link or upload a file below.";
+      projectSequencesList.appendChild(empty);
+    }
+    for (const seq of sequences) {
+      const row = document.createElement("div");
+      row.className = "project-seq-row";
+      // A small circular map, drawn by the same widget Write embeds.
+      const thumb = document.createElement("div");
+      thumb.className = "project-seq-thumb";
+      row.appendChild(thumb);
+      mountSequenceThumbnail(thumb, seq);
+      const left = document.createElement("div");
+      left.style.flex = "1";
+      const name = document.createElement("div");
+      name.className = "project-seq-name";
+      name.textContent = seq.filename;
+      left.appendChild(name);
+      const facts = [
+        seq.length ? `${seq.length.toLocaleString()} bp` : null,
+        seq.topology || null,
+        seq.features !== undefined ? `${seq.features} feature${seq.features === 1 ? "" : "s"}` : null,
+      ].filter(Boolean);
+      if (facts.length) {
+        const factsEl = document.createElement("div");
+        factsEl.className = "project-seq-facts";
+        factsEl.textContent = facts.join(" · ");
+        left.appendChild(factsEl);
+      }
+      const source = document.createElement("div");
+      source.className = "project-seq-source";
+      source.textContent = seq.source === "uploaded" ? "Uploaded file" : seq.source;
+      left.appendChild(source);
+      row.appendChild(left);
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "btn btn-sm";
+      removeBtn.textContent = "Remove";
+      removeBtn.addEventListener("click", async () => {
+        currentProject = {
+          ...currentProject,
+          ...(await api("/api/project/sequences/remove", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ project: currentProject.name, filename: seq.filename }),
+          })),
+        };
+        renderProjectSequences();
+      });
+      row.appendChild(removeBtn);
+      projectSequencesList.appendChild(row);
+    }
+  }
+
+  async function addProjectSequence(payload) {
+    projectSequenceStatus.textContent = "Adding…";
+    try {
+      const result = await api("/api/project/sequences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project: currentProject.name, ...payload }),
+      });
+      currentProject = { ...currentProject, ...result.project };
+      renderProjectSequences();
+      projectSequenceUrl.value = "";
+      projectSequenceStatus.textContent = result.already_added
+        ? `Already added: ${result.filename} is in this project and has not changed.`
+        : `Added ${result.filename}.`;
+    } catch (err) {
+      projectSequenceStatus.textContent = `Could not add that sequence: ${err.message}`;
+    }
+  }
+
+  document.getElementById("project-sequence-add-btn").addEventListener("click", () => {
+    const url = projectSequenceUrl.value.trim();
+    if (!url) {
+      projectSequenceStatus.textContent = "Paste a link first, or use Upload file.";
+      return;
+    }
+    addProjectSequence({ url });
+  });
+  projectSequenceUrl.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") document.getElementById("project-sequence-add-btn").click();
+  });
+  document.getElementById("project-sequence-upload-btn").addEventListener("click", () => projectSequenceFile.click());
+  projectSequenceFile.addEventListener("change", async () => {
+    const file = projectSequenceFile.files[0];
+    projectSequenceFile.value = "";
+    if (!file) return;
+    addProjectSequence({ filename: file.name, content: await file.text() });
+  });
+
   projectHomeBackLink.addEventListener("click", () => {
     closeProjectHome();
     loadExperimentsCatalog();
   });
 
   projectHomeNewExperimentBtn.addEventListener("click", async () => {
-    const title = prompt("Experiment title:");
-    if (!title) return;
+    const choice = await askNewExperiment();
+    if (!choice) return;
     try {
       const created = await api("/api/experiments", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title }),
+        body: JSON.stringify(choice),
       });
       await api("/api/experiments/tag", {
         method: "POST",
@@ -674,7 +860,27 @@ async function main() {
     }
   }
 
-  writePreviewRebuildBtn.addEventListener("click", runWritePreviewBuild);
+  // Rebuild saves the editor's text first: the build reads the file on disk,
+  // and Save is a separate button, so edits not yet saved never showed up.
+  // Only the button does this. Opening Write also builds, and at that moment
+  // the editor may not have loaded the file yet, so it must not save.
+  writePreviewRebuildBtn.addEventListener("click", async () => {
+    writePreviewRebuildBtn.disabled = true;
+    writePreviewStatus.textContent = "Saving…";
+    try {
+      await api("/api/write", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER, content: experimentMdInput.value }),
+      });
+      writeStatus.textContent = "Saved.";
+    } catch (err) {
+      writePreviewStatus.textContent = `Could not save before building: ${err.message}`;
+      writePreviewRebuildBtn.disabled = false;
+      return;
+    }
+    await runWritePreviewBuild();
+  });
 
   // Phase 4, chunks 1-3: the completeness and container-contents panel from
   // the wireframe's "Pack & share" screen, plus "Pack" and "Push". Push goes
@@ -721,10 +927,21 @@ async function main() {
       label.textContent = key;
       group.appendChild(label);
       const paths = Array.isArray(value) ? value : [value];
+      if (!paths.length) {
+        const row = document.createElement("div");
+        row.className = "contents-path";
+        row.textContent = key === "figures" ? "None used in the annotation" : "None added yet";
+        row.style.opacity = "0.6";
+        group.appendChild(row);
+      }
       for (const path of paths) {
         const row = document.createElement("div");
         row.className = "contents-path";
-        row.textContent = path;
+        // A link shows as its file name, with the whole link on hover.
+        row.textContent = /^https?:\/\//.test(path)
+          ? decodeURIComponent(path.replace(/\/+$/, "").split("/").pop())
+          : path;
+        row.title = path;
         group.appendChild(row);
       }
       contentsList.appendChild(group);
@@ -743,11 +960,51 @@ async function main() {
       const lastPacked = data.version - 1;
       pushRunBtn.disabled = data.id === null || lastPacked < 1;
       pushRunBtn.textContent = lastPacked >= 1 ? `Push v${lastPacked}` : "Push";
+      packRunBtn.title = data.id === null
+        ? "Pack is not available: this experiment has no manifest.json."
+        : `Pack v${data.version}: saves a numbered, frozen copy of this experiment (the annotation, platemap, data links, and the figures the annotation uses) inside the experiment folder. Nothing leaves your computer.`;
+      pushRunBtn.title = lastPacked >= 1
+        ? `Push v${lastPacked}: sends your latest packed snapshot to your GitHub repository. GitHub settings are in Settings.`
+        : "Push is off until you Pack once. Push sends a packed snapshot to your GitHub repository.";
       packStatus.textContent = data.id ? `${data.title} — v${data.version}` : "No manifest.json found.";
     } catch (err) {
       packStatus.textContent = `Could not load: ${err.message}`;
     }
   }
+
+  const checkLinksBtn = document.getElementById("check-links-btn");
+  const linksList = document.getElementById("links-list");
+  checkLinksBtn.addEventListener("click", async () => {
+    checkLinksBtn.disabled = true;
+    linksList.textContent = "Checking…";
+    try {
+      const data = await api(`/api/links/check?container=${encodeURIComponent(CONTAINER)}`);
+      linksList.textContent = "";
+      if (!data.links.length) {
+        linksList.textContent = "No data links attached yet.";
+      }
+      for (const link of data.links) {
+        const row = document.createElement("div");
+        row.className = "link-row";
+        const head = document.createElement("div");
+        const tag = document.createElement("span");
+        tag.className = `link-tag ${link.status}`;
+        tag.textContent = link.status.toUpperCase();
+        head.appendChild(tag);
+        head.append(`${link.kind}: ${link.detail}`);
+        const url = document.createElement("div");
+        url.className = "link-url";
+        url.textContent = link.link;
+        row.appendChild(head);
+        row.appendChild(url);
+        linksList.appendChild(row);
+      }
+    } catch (err) {
+      linksList.textContent = `Could not check: ${err.message}`;
+    } finally {
+      checkLinksBtn.disabled = false;
+    }
+  });
 
   document.getElementById("nav-pack-btn").addEventListener("click", () => {
     showScreen("pack");
@@ -763,7 +1020,9 @@ async function main() {
         body: JSON.stringify({ container: CONTAINER }),
       });
       await loadCompleteness();
-      packStatus.textContent = `Packed as v${result.version}, at ${result.pack_dir}. Now v${result.next_version}.`;
+      packStatus.textContent = result.unchanged
+        ? `Nothing changed since v${result.version}, so no new version was made.`
+        : `Packed as v${result.version}, at ${result.pack_dir}. Now v${result.next_version}.`;
     } catch (err) {
       packStatus.textContent = `Pack failed: ${err.message}`;
       packRunBtn.disabled = false;
@@ -778,8 +1037,17 @@ async function main() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ container: CONTAINER }),
       });
-      packStatus.textContent =
-        `Pushed v${result.version} to ${result.repo}/${result.path} (${result.files.length} files).`;
+      packStatus.textContent = `Pushed v${result.version} (${result.files.length} files). `;
+      for (const [text, href] of [["View on GitHub", result.url], ["Read the annotation", result.annotation_url]]) {
+        if (!href) continue;
+        const link = document.createElement("a");
+        link.href = href;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = text;
+        link.style.marginRight = "12px";
+        packStatus.appendChild(link);
+      }
     } catch (err) {
       packStatus.textContent = `Push failed: ${err.message}`;
     } finally {
@@ -804,8 +1072,17 @@ async function main() {
       const included = experimentMdInput.value.includes(block.snippet);
       const row = document.createElement("div");
       row.className = "block-row";
+      if (block.image) {
+        const thumb = document.createElement("img");
+        thumb.className = "block-row-thumb";
+        thumb.src = containerUrl(block.image);
+        thumb.alt = block.label;
+        row.appendChild(thumb);
+      }
       const label = document.createElement("span");
+      label.className = "block-row-label";
       label.textContent = block.label;
+      if (block.caption) label.title = block.caption;
       row.appendChild(label);
       const btn = document.createElement("button");
       btn.className = `btn btn-sm block-row-btn${included ? " included" : ""}`;
@@ -818,6 +1095,18 @@ async function main() {
       });
       row.appendChild(btn);
       writeBlocksPanel.appendChild(row);
+    }
+    if (!blocks.some((b) => b.image)) {
+      const hint = document.createElement("p");
+      hint.className = "note block-row";
+      hint.textContent = "No figures yet. Click Keep on a draft in Analyze and it appears here.";
+      writeBlocksPanel.appendChild(hint);
+    }
+    if (!blocks.some((b) => b.kind === "sequence")) {
+      const hint = document.createElement("p");
+      hint.className = "note block-row";
+      hint.textContent = "Sequences from this experiment's project appear here. Add them on the project page.";
+      writeBlocksPanel.appendChild(hint);
     }
   }
 
@@ -976,11 +1265,10 @@ async function main() {
   const analyzeScreen = document.getElementById("analyze-screen");
   const analyzeModePlatereaderBtn = document.getElementById("analyze-mode-platereader-btn");
   const analyzeModeMicroscopyBtn = document.getElementById("analyze-mode-microscopy-btn");
-  const analyzeWellAddForm = document.getElementById("analyze-well-add");
-  const analyzeWellLabelInput = document.getElementById("analyze-well-label-input");
-  const analyzeWellSourceInput = document.getElementById("analyze-well-source-input");
-  const analyzeWellColorsInput = document.getElementById("analyze-well-colors-input");
-  const analyzeWellContrastInput = document.getElementById("analyze-well-contrast-input");
+  let linkedImageStore = "";
+  const analyzeWellPicker = document.getElementById("analyze-well-picker");
+  const analyzeWellPickerNote = document.getElementById("analyze-well-picker-note");
+  let storeWells = []; // wells the linked image store lists, from /api/microscopy/store-wells
   const analyzeWellList = document.getElementById("analyze-well-list");
   const analyzeWellEmpty = document.getElementById("analyze-well-empty");
   const analyzeStoreInput = document.getElementById("analyze-store-input");
@@ -1009,6 +1297,12 @@ async function main() {
   let analyzeManifestVersion = null;
   let analyzeMode = null;
   let currentDraft = null;
+  // Which history entry the big figure and the code editor show. null means
+  // "the latest", which is also what a newly added entry switches to.
+  let selectedEntry = null;
+  let knownHistoryLength = 0;
+  let lastHistory = [];
+  let analyzeMeasurementsCount = 0;
   // The figure and code panes are both always visible (an IDE-style split,
   // not a toggle), so the editor needs its own notion of what it currently
   // shows: the text in the box right now, which history entry (if any) that
@@ -1044,7 +1338,20 @@ async function main() {
     if (!svg) {
       const empty = document.createElement("p");
       empty.id = "analyze-draft-empty";
-      empty.textContent = "Ask the assistant for a plot, or click New analysis, to see a figure here.";
+      if (analyzeMeasurementsCount === 0) {
+        // Nothing to analyze yet: say so, and put the way to add data right
+        // here, instead of leaving a blank workspace.
+        empty.textContent = "No data yet. Add a measurement (a link to a table, or a file) to analyze it here. ";
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "btn btn-primary";
+        addBtn.textContent = "Add your data";
+        addBtn.addEventListener("click", () => document.getElementById("attach-measurement-btn").click());
+        empty.appendChild(document.createElement("br"));
+        empty.appendChild(addBtn);
+      } else {
+        empty.textContent = "Ask the assistant for a plot, or click New analysis, to see a figure here.";
+      }
       analyzeFigurePane.appendChild(empty);
       return;
     }
@@ -1108,10 +1415,15 @@ async function main() {
     const rows = [
       ["Figure ID", `${(analyzeExperimentId || "").slice(0, 8)}/${currentDraft.output_name}`],
       [
-        "Platemap",
+        "Platemap version",
         `v${analyzeManifestVersion ?? "?"}${analyzeMode ? ` (${analyzeMode})` : ""}`,
       ],
       ["CDK version", currentDraft.cdk_version || "—"],
+      ...(currentDraft.sources || []).map((src) => [
+        src.role,
+        `${src.path}\n${src.sha256 ? `sha256 ${src.sha256}… · ` : ""}${src.size_bytes >= 1e6 ? `${(src.size_bytes / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(src.size_bytes / 1e3))} KB`}` +
+          (src.note ? `\n${src.note}` : ""),
+      ]),
       ["Conditions shown", (currentDraft.conditions_shown || []).join(", ") || "—"],
     ];
     for (const [label, value] of rows) {
@@ -1204,12 +1516,25 @@ async function main() {
   // keeping #1 does not cost the ability to also look at, or keep, #3 and
   // #4 -- the whole reason run_cdk_draft now appends instead of overwriting.
   function renderAnalyzeHistory(history) {
-    const earlier = history.slice(0, -1);
+    const earlier = history;
     analyzeHistoryGrid.innerHTML = "";
     analyzeHistoryEmpty.style.display = earlier.length ? "none" : "block";
     for (const entry of earlier) {
       const card = document.createElement("div");
       card.className = "analyze-history-card";
+      if (currentDraft && entry.entry === currentDraft.entry && editorEntry !== "pending") {
+        card.classList.add("selected");
+      }
+      card.title = "Click to show this figure and its code";
+      card.style.cursor = "pointer";
+      card.addEventListener("click", (event) => {
+        if (event.target.closest("button")) return;
+        selectedEntry = entry.entry;
+        // Leaving a pending session (New analysis, a reopened kept figure):
+        // forget it so the refetch below loads this entry's own script.
+        editorEntry = null;
+        loadAnalyzeState();
+      });
       const img = document.createElement("img");
       img.src = containerUrl(entry.svg);
       img.alt = entry.caption || entry.output_name;
@@ -1262,6 +1587,100 @@ async function main() {
     }
   }
 
+  // Always at the top of Analyze, before any draft exists: which data and which
+  // platemap an analysis here will be based on.
+  function renderAnalyzeInputs(inputs) {
+    const box = document.getElementById("analyze-inputs");
+    box.innerHTML = "";
+    const title = document.createElement("p");
+    title.className = "inputs-title";
+    title.textContent = "Analysis is based on";
+    box.appendChild(title);
+
+    const item = (role, link, metaLines, warn) => {
+      const el = document.createElement("div");
+      el.className = "inputs-item";
+      const r = document.createElement("span");
+      r.className = "inputs-role";
+      r.textContent = role;
+      el.appendChild(r);
+      if (link) {
+        const l = document.createElement("span");
+        l.className = "inputs-link";
+        l.textContent = link;
+        l.title = link;
+        el.appendChild(l);
+      }
+      for (const line of metaLines) {
+        const m = document.createElement("span");
+        m.className = "inputs-meta";
+        m.textContent = line;
+        el.appendChild(m);
+      }
+      if (warn) {
+        const w = document.createElement("span");
+        w.className = "inputs-warn";
+        w.textContent = warn;
+        el.appendChild(w);
+      }
+      box.appendChild(el);
+    };
+    const size = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(0)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+
+    if (!inputs.measurements.length) {
+      item("Data", null, ["No data attached yet."]);
+    } else if (inputs.measurements.every((m) => !m.link)) {
+      item("Data", null, ["No data table attached yet."]);
+    }
+    for (const m of inputs.measurements) {
+      if (!m.link) {
+        item("Image store (zarr)", m.image_store, ["Open the Image viewer tab to see its wells."]);
+        continue;
+      }
+      const meta = [m.instrument && m.instrument !== "unspecified" ? `Instrument: ${m.instrument}` : null];
+      const marks = [];
+      if (m.size_bytes) marks.push(size(m.size_bytes));
+      if (m.sha256) marks.push(`sha256 ${m.sha256}…`);
+      if (m.has_etag) marks.push("ETag recorded");
+      marks.push(m.is_url ? "linked, not copied" : "local file");
+      meta.push(marks.join(" · "));
+      if (m.note) meta.push(m.note);
+      item("Data", m.link, meta.filter(Boolean));
+      if (m.image_store) {
+        item("Image store (zarr)", m.image_store, ["Open the Image viewer tab to see its wells."]);
+      }
+    }
+    if (inputs.local_files.length) {
+      item(
+        "Loaded for figures",
+        null,
+        inputs.local_files.map((f) => `${f.path} (${size(f.size_bytes)})`)
+      );
+    }
+    const linkedOnly = inputs.measurements.some((m) => m.is_url) && !inputs.local_files.length;
+    if (linkedOnly) {
+      item(
+        "Heads up",
+        null,
+        [],
+        "A link is a reference. Figures here cannot read it. Use the desktop app, or put a copy in measurements/."
+      );
+    }
+    if (inputs.platemap) {
+      item("Platemap", inputs.platemap.path, [
+        `${inputs.platemap.wells} wells · sha256 ${inputs.platemap.sha256}…`,
+      ]);
+    } else {
+      item("Platemap", null, ["No platemap yet. Add one in Design."]);
+    }
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "btn btn-sm";
+    add.textContent = inputs.measurements.length ? "Add more data" : "Add your data";
+    add.addEventListener("click", () => document.getElementById("attach-measurement-btn").click());
+    box.appendChild(add);
+  }
+
   async function loadAnalyzeState() {
     analyzeStatus.textContent = "Loading…";
     try {
@@ -1272,7 +1691,16 @@ async function main() {
       // The latest entry is "Draft figure," with its own editor; anything
       // earlier shows in the history grid below instead (renderAnalyzeHistory).
       const history = state.history || [];
-      currentDraft = history.length ? history[history.length - 1] : null;
+      if (history.length > knownHistoryLength) selectedEntry = null;
+      knownHistoryLength = history.length;
+      lastHistory = history;
+      analyzeMeasurementsCount = state.measurements_count ?? 0;
+      renderAnalyzeInputs(state.inputs);
+      linkedImageStore = state.image_store || "";
+      if (state.image_store && !analyzeStoreInput.value) analyzeStoreInput.value = state.image_store;
+      currentDraft =
+        (selectedEntry != null && history.find((h) => h.entry === selectedEntry)) ||
+        (history.length ? history[history.length - 1] : null);
       // A pending, not-yet-run edit session (New analysis, or a reopened
       // kept figure) owns the editor until it is run -- any other reload
       // (a fresh chat-written draft, a Keep) refreshes the editor from the
@@ -1311,7 +1739,29 @@ async function main() {
     }
   }
 
+  // Fills the picker with the store's wells that are not added yet.
+  function renderWellPicker() {
+    const have = new Set(microscopyWells.map((w) => w.label));
+    const open = storeWells.filter((w) => !have.has(w.label));
+    analyzeWellPicker.length = 1;
+    for (const w of open) {
+      const opt = document.createElement("option");
+      opt.value = w.label;
+      opt.textContent = w.label;
+      analyzeWellPicker.appendChild(opt);
+    }
+    analyzeWellPicker.disabled = !open.length;
+    analyzeWellPickerNote.textContent = !linkedImageStore
+      ? "Link an image store with Add data to pick its wells here."
+      : !storeWells.length
+        ? "Could not read a well list from the linked image store."
+        : open.length
+          ? ""
+          : "Every well in the store is added.";
+  }
+
   function renderMicroscopyWells() {
+    renderWellPicker();
     analyzeWellList.innerHTML = "";
     analyzeWellEmpty.style.display = microscopyWells.length ? "none" : "block";
     for (const well of microscopyWells) {
@@ -1342,6 +1792,14 @@ async function main() {
     try {
       const state = await api(`/api/microscopy?container=${encodeURIComponent(CONTAINER)}`);
       microscopyWells = state.wells || [];
+      renderMicroscopyWells();
+      try {
+        const sw = await api(`/api/microscopy/store-wells?container=${encodeURIComponent(CONTAINER)}`);
+        storeWells = sw.wells || [];
+        linkedImageStore = sw.store || linkedImageStore;
+      } catch {
+        storeWells = [];
+      }
       renderMicroscopyWells();
     } catch (err) {
       analyzeWellEmpty.textContent = `Could not load wells: ${err.message}`;
@@ -1398,9 +1856,9 @@ async function main() {
       }
       vizarrTeardown = teardown;
       analyzeVizarrFitBtn.disabled = false;
-      // Exporting needs a saved well's own colors/contrast_limits
-      // (export_microscopy_crop looks it up by label), which a bare
-      // Store+Load source does not have.
+      // Exporting looks the well up by label (export_microscopy_crop), which
+      // a bare Store+Load source does not have. Colors and contrast come
+      // from the viewer's own sliders at export time.
       analyzeVizarrSelectBtn.disabled = !microscopyActiveLabel;
     } catch (err) {
       analyzeVizarrMount.innerHTML = "";
@@ -1419,53 +1877,23 @@ async function main() {
     mountVizarrSource(well.source, well.colors, well.contrast_limits);
   }
 
-  // "00FF00,FF0000" -> ["00FF00","FF0000"]; blank -> undefined, so a well
-  // with no colors of its own does not send an empty list that would
-  // overwrite one already saved for it.
-  function parseColors(text) {
-    const parts = text.split(",").map((s) => s.trim()).filter(Boolean);
-    return parts.length ? parts : undefined;
-  }
-
-  // "800-4000,1000-7000" -> [[800,4000],[1000,7000]]; throws on anything
-  // that is not a clean list of min-max pairs, so a typo is caught before
-  // it is saved rather than silently sent as nonsense.
-  function parseContrastLimits(text) {
-    const parts = text.split(",").map((s) => s.trim()).filter(Boolean);
-    if (!parts.length) return undefined;
-    return parts.map((part) => {
-      const m = /^(-?\d+)\s*-\s*(-?\d+)$/.exec(part);
-      if (!m) throw new Error(`"${part}" is not a min-max pair like 800-4000`);
-      return [parseInt(m[1], 10), parseInt(m[2], 10)];
-    });
-  }
-
-  analyzeWellAddForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const label = analyzeWellLabelInput.value.trim();
-    const source = analyzeWellSourceInput.value.trim();
-    if (!label || !source) return;
-    let colors, contrast_limits;
-    try {
-      colors = parseColors(analyzeWellColorsInput.value);
-      contrast_limits = parseContrastLimits(analyzeWellContrastInput.value);
-    } catch (err) {
-      analyzeWellEmpty.textContent = err.message;
-      analyzeWellEmpty.style.display = "block";
-      return;
-    }
+  // Picking a well adds it at once. Its URL always comes from the store, and
+  // its colors and contrast are whatever the viewer's own sliders say.
+  analyzeWellPicker.addEventListener("change", async () => {
+    const label = analyzeWellPicker.value;
+    analyzeWellPicker.value = "";
+    const well = storeWells.find((w) => w.label === label);
+    if (!well) return;
     try {
       const state = await api("/api/microscopy/well", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ container: CONTAINER, label, source, colors, contrast_limits }),
+        body: JSON.stringify({ container: CONTAINER, label: well.label, source: well.source }),
       });
       microscopyWells = state.wells || [];
-      analyzeWellLabelInput.value = "";
-      analyzeWellSourceInput.value = "";
-      analyzeWellColorsInput.value = "";
-      analyzeWellContrastInput.value = "";
       renderMicroscopyWells();
+      const added = microscopyWells.find((w) => w.label === well.label);
+      if (added) openMicroscopyWell(added);
     } catch (err) {
       analyzeWellEmpty.textContent = `Could not add that well: ${err.message}`;
       analyzeWellEmpty.style.display = "block";
@@ -1603,6 +2031,9 @@ async function main() {
     const outputName = analyzeCropNameInput.value.trim();
     if (!outputName) return;
     const caption = analyzeCropCaptionInput.value.trim();
+    const exportBtn = document.getElementById("analyze-crop-export-btn");
+    exportBtn.disabled = true;
+    exportBtn.textContent = "Exporting…";
     analyzeStatus.textContent = "Exporting this region…";
     try {
       await api("/api/microscopy/crop", {
@@ -1614,13 +2045,20 @@ async function main() {
           bbox: cropSelection,
           output_name: outputName,
           caption,
+          // What the viewer shows right now, so the export matches the screen.
+          ...(vizarrTeardown?.getChannelSettings?.() || {}),
         }),
       });
       analyzeStatus.textContent = "";
       exitSelectMode();
       await loadAnalyzeState();
+      showToast(`Exported "${outputName}" to Kept figures. Open the Figures tab to see it.`);
     } catch (err) {
-      analyzeStatus.textContent = `Could not export that region: ${err.message}`;
+      analyzeStatus.textContent = "";
+      showToast(`Could not export that region: ${err.message}`);
+    } finally {
+      exportBtn.disabled = false;
+      exportBtn.textContent = "Export";
     }
   });
 
@@ -1775,6 +2213,7 @@ async function main() {
       updateKeepButtonState();
       renderAnalyzeFigure();
       renderAnalyzeCodeEditor();
+      renderAnalyzeHistory(lastHistory);
     } catch (err) {
       analyzeStatus.textContent = `Run failed: ${err.message}`;
     } finally {
@@ -2239,7 +2678,7 @@ async function main() {
       workbookEmpty.textContent = `Upload failed: ${err.message}`;
     } finally {
       uploadWorkbookBtn.disabled = false;
-      uploadWorkbookBtn.textContent = "Upload build workbook";
+      uploadWorkbookBtn.textContent = "Attach build notes (.xlsx)";
     }
   }
 
@@ -2311,55 +2750,133 @@ async function main() {
   const measurementCancelBtn = document.getElementById("measurement-cancel-btn");
   const measurementStatus = document.getElementById("measurement-status");
 
+  // One field, no radio buttons: a value that starts with http(s):// is a
+  // link, anything else is a path on this computer. Browse opens a file
+  // chooser (the desktop app's own, or the operating system's through the
+  // local server). A hosted deployment has no "local file": the server's disk
+  // is not the visitor's computer, so there Browse is hidden and only links work.
+  let appIsHosted = null;
   function currentSourceKind() {
-    return document.querySelector('input[name="measurement-source-kind"]:checked').value;
+    return /^https?:\/\//i.test(measurementSourceValue.value.trim()) ? "url" : "path";
   }
-
-  measurementBtn.addEventListener("click", () => {
+  // What a pasted link or path is, from its ending. Four kinds are handled:
+  // a parquet table, a plate reader file (.txt, .csv, .tsv, .xlsx), an
+  // image store (.zarr), and nothing else yet.
+  function detectDataKind(value) {
+    const clean = value.trim().split(/[?#]/)[0].replace(/\/+$/, "").toLowerCase();
+    if (!clean) return null;
+    if (clean.endsWith(".zarr") || clean.includes(".zarr/")) {
+      return { kind: "image-store", label: "an image store (zarr)", readType: "image-store" };
+    }
+    if (clean.endsWith(".parquet")) {
+      return { kind: "table", label: "a parquet table", readType: "parquet-table" };
+    }
+    if (/\.(txt|csv|tsv|xlsx)$/.test(clean)) {
+      return { kind: "table", label: "a plate reader file", readType: "plate-reader-file" };
+    }
+    return null;
+  }
+  const measurementDetected = document.getElementById("measurement-detected");
+  const DETECT_HINT = "Works with .parquet tables, plate reader files (.txt, .csv, .tsv, .xlsx) and .zarr image store links.";
+  function updateDetected() {
+    const value = measurementSourceValue.value.trim();
+    if (!value) { measurementDetected.textContent = DETECT_HINT; return; }
+    const found = detectDataKind(value);
+    measurementDetected.textContent = found
+      ? `Recognized as ${found.label}.`
+      : `Not recognized. ${DETECT_HINT}`;
+  }
+  measurementSourceValue.addEventListener("input", updateDetected);
+  measurementBtn.addEventListener("click", async () => {
     measurementOverlay.classList.add("open");
     measurementStatus.textContent = "";
+    if (appIsHosted === null) {
+      try { appIsHosted = (await api("/api/app-info")).hosted; } catch (err) { appIsHosted = false; }
+    }
+    document.getElementById("measurement-source-kind-row").style.display = "none";
+    measurementBrowseBtn.style.display = appIsHosted ? "none" : "";
+    measurementSourceValue.placeholder = appIsHosted
+      ? "Paste a link, e.g. https://…/measurements.parquet"
+      : "Paste a link or a file path, or click Browse";
+    updateDetected();
   });
   measurementCancelBtn.addEventListener("click", () => measurementOverlay.classList.remove("open"));
 
   measurementBrowseBtn.addEventListener("click", async () => {
-    // Only real inside the pywebview desktop app: a plain browser file input
-    // never reveals a selected file's actual path, only its bytes, and a
-    // measurement reference needs the real path, not a copy of the file.
-    if (!window.pywebview?.api?.pick_measurement_file) {
-      measurementStatus.textContent =
-        "Browse only works in the desktop app. Paste a local path above instead.";
-      return;
-    }
-    const path = await window.pywebview.api.pick_measurement_file();
-    if (path) {
-      measurementSourceValue.value = path;
-      document.querySelector('input[name="measurement-source-kind"][value="path"]').checked = true;
+    measurementBrowseBtn.disabled = true;
+    try {
+      let path = null;
+      if (window.pywebview?.api?.pick_measurement_file) {
+        path = await window.pywebview.api.pick_measurement_file();
+      } else {
+        path = (await api("/api/pick-file", { method: "POST" })).path;
+      }
+      if (path) { measurementSourceValue.value = path; updateDetected(); }
+    } catch (err) {
+      measurementStatus.textContent = err.message;
+    } finally {
+      measurementBrowseBtn.disabled = false;
     }
   });
 
   measurementAttachBtn.addEventListener("click", async () => {
-    const sourceValue = measurementSourceValue.value.trim();
-    const instrument = measurementInstrument.value.trim();
-    if (!sourceValue || !instrument) {
-      measurementStatus.textContent = "A source and an instrument are both required.";
+    const value = measurementSourceValue.value.trim();
+    if (!value) {
+      measurementStatus.textContent = "Paste a link or a file path, or click Browse.";
       return;
     }
+    const found = detectDataKind(value);
+    if (!found) {
+      measurementStatus.textContent = `Not recognized. ${DETECT_HINT}`;
+      return;
+    }
+    const isStore = found.kind === "image-store";
+    if (isStore && currentSourceKind() === "path") {
+      measurementStatus.textContent = "An image store needs a link (https://…). A folder on this computer is not supported yet.";
+      return;
+    }
+    const instrument = measurementInstrument.value.trim();
     measurementAttachBtn.disabled = true;
-    measurementStatus.textContent = "Attaching…";
+    measurementStatus.textContent = "Adding…";
     try {
       const result = await api("/api/measurements/attach", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           container: CONTAINER,
-          source_kind: currentSourceKind(),
-          source_value: sourceValue,
+          source_kind: isStore ? "url" : currentSourceKind(),
+          source_value: isStore ? "" : value,
           instrument,
-          instrument_class: measurementInstrumentClass.value,
-          read_type: measurementReadType.value.trim(),
+          instrument_class: currentReadout === "microscopy" ? "microscope" : "platereader",
+          read_type: measurementReadType.value.trim() || found.readType,
+          image_store: isStore ? value : "",
         }),
       });
-      measurementStatus.textContent = `Attached as ${result.ref}.`;
+      measurementOverlay.classList.remove("open");
+      measurementSourceValue.value = "";
+      measurementInstrument.value = "";
+      measurementReadType.value = "";
+      if (result.already_added) {
+        showToast("Already added: this link is in the experiment and still holds the same data.");
+        return;
+      }
+      const parts = [result.updated ? "This link was already added, and its data changed, so the record is updated." : "Added."];
+      if (result.size_bytes) {
+        parts.push(`Recorded the file's size (${(result.size_bytes / 1e6).toFixed(0)} MB)${result.has_etag ? " and ETag" : ""}; Pack > Check links compares them later.`);
+      } else if (result.sha256) {
+        parts.push("Recorded its checksum.");
+      }
+      if (result.image_store) {
+        parts.push(
+          `Image store linked${result.store_marker ? ` (marker: ${result.store_marker})` : ""}` +
+          (result.wells_added ? `; ${result.wells_added} wells added to Analyze > Image viewer.` : ".")
+        );
+      }
+      showToast(parts.join(" "));
+      // The Analyze screen's "add your data" prompt and image viewer read
+      // this state, so refresh both once data exists.
+      loadAnalyzeState();
+      loadMicroscopyState();
     } catch (err) {
       measurementStatus.textContent = `Attach failed: ${err.message}`;
     } finally {
@@ -2763,6 +3280,17 @@ async function main() {
   // configured key reconnects Design's chat immediately (see
   // connectDesignChat above), not only after Settings is opened by hand.
   await refreshCredentialStatus();
+
+  // Home: with no ?container= in the URL the app opens on the experiments
+  // catalog, not on whichever example happens to be the default, so it is
+  // clear what can be opened and how to start a new one.
+  document.getElementById("home-new-experiment-btn").addEventListener("click", () => newExperimentBtn.click());
+  document.getElementById("home-new-project-btn").addEventListener("click", () => experimentsNewProjectBtn.click());
+  if (!new URLSearchParams(location.search).has("container")) {
+    document.getElementById("container-label").textContent = "";
+    experimentPicker.value = "";
+    browseExperimentsBtn.click();
+  }
 }
 
 main().catch((err) => {

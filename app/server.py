@@ -54,6 +54,7 @@ import socket
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from http.cookies import SimpleCookie
@@ -74,7 +75,7 @@ from claude_agent_sdk import (
     tool,
 )
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -139,10 +140,30 @@ def _ensure_data_root_seeded() -> None:
     """
     if RESOURCES_ROOT == DATA_ROOT:
         return
+    # A container's myst.yml names plugins as ../../plugins/..., which has to
+    # resolve from inside the data root, not only from the bundled code.
+    plugins_link = DATA_ROOT / "plugins"
+    if not plugins_link.exists() and (RESOURCES_ROOT / "plugins").is_dir():
+        plugins_link.symlink_to(RESOURCES_ROOT / "plugins", target_is_directory=True)
+    # The demo project and its sequence files, once, on a fresh data root.
+    if not (DATA_ROOT / "projects.json").exists() and (RESOURCES_ROOT / "projects.json").is_file():
+        shutil.copy2(RESOURCES_ROOT / "projects.json", DATA_ROOT / "projects.json")
+    bundled_files = RESOURCES_ROOT / "project-files"
+    if bundled_files.is_dir() and not (DATA_ROOT / "project-files").exists():
+        shutil.copytree(bundled_files, DATA_ROOT / "project-files")
     seeded_examples = DATA_ROOT / "examples"
     bundled_examples = RESOURCES_ROOT / "examples"
-    if not seeded_examples.exists() and bundled_examples.is_dir():
-        shutil.copytree(bundled_examples, seeded_examples)
+    if not bundled_examples.is_dir():
+        return
+    seeded_examples.mkdir(parents=True, exist_ok=True)
+    # Per example, not all-or-nothing: a volume or app-support folder that
+    # was seeded by an older build still gets any example added since. An
+    # example already present is never touched, so a scientist's own edits
+    # to it survive an upgrade.
+    for bundled in sorted(bundled_examples.iterdir()):
+        target = seeded_examples / bundled.name
+        if bundled.is_dir() and not target.exists():
+            shutil.copytree(bundled, target)
 
 
 _ensure_data_root_seeded()
@@ -939,6 +960,15 @@ def _slugify(title: str) -> str:
     return slug or "experiment"
 
 
+# The bare name "article-theme" resolves to the newest theme, which mystmd 1.10
+# rejects ("does not support this version of the MyST theme"). This is the
+# release mystmd itself names as the newest it supports.
+MYST_THEME_TEMPLATE = (
+    "https://github.com/jupyter-book/myst-theme/releases/download/"
+    "myst-to-react%401.4.1/article-theme.zip"
+)
+
+
 def _myst_yml(experiment_id: str, title: str, build_date: str) -> str:
     # Modeled directly on examples/20260925-dna-titration/myst.yml, the one
     # real container this project has, rather than guessed from the spec
@@ -956,7 +986,7 @@ def _myst_yml(experiment_id: str, title: str, build_date: str) -> str:
         "  plugins:\n"
         "    - ../../plugins/platemap/platemap.mjs\n"
         "site:\n"
-        "  template: article-theme\n"
+        f"  template: {MYST_THEME_TEMPLATE}\n"
     )
 
 
@@ -1007,6 +1037,7 @@ def list_experiments() -> list[dict[str, Any]]:
                 "measurements_count": len(files.get("measurements", [])),
                 "figures_count": len(files.get("figures", [])),
                 "projects": manifest.get("projects", []),
+                "readout": _experiment_readout(child, manifest),
             })
     return found
 
@@ -1074,7 +1105,11 @@ def get_project(name: str) -> dict[str, Any]:
     projects = _read_projects()
     project = _find_project(projects, name)
     experiments = [exp for exp in list_experiments() if name in exp.get("projects", [])]
-    return {**project, "experiments": experiments}
+    sequences = [
+        {**record, **_sequence_summary(_project_sequence_path(name, record["filename"]))}
+        for record in project.get("sequences", [])
+    ]
+    return {**project, "sequences": sequences, "experiments": experiments}
 
 
 def update_project_notes(name: str, goal: str, conclusions: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1105,6 +1140,174 @@ def update_project_notes(name: str, goal: str, conclusions: list[dict[str, Any]]
     return project
 
 
+# A project's sequences (added 2026-11-15): GenBank or FASTA files kept with
+# the project, so any experiment in it can show one in its annotation as an
+# interactive map. The files live under project-files/<project>/sequences/;
+# the project record in projects.json lists them. An experiment gets its own
+# copy of a sequence the first time its annotation uses it (see
+# _sync_sequences), so a pack carries the exact file the annotation showed.
+PROJECT_FILES_ROOT = DATA_ROOT / "project-files"
+_SEQUENCE_MAX_BYTES = 2 * 1024 * 1024
+_SEQUENCE_EXTENSIONS = (".gb", ".gbk", ".genbank", ".fasta", ".fa", ".fna")
+_GITHUB_BLOB_RE = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$")
+
+
+def _project_dir_name(name: str) -> str:
+    return _slugify(name) or "project"
+
+
+def _project_sequence_path(project_name: str, filename: str) -> Path:
+    return PROJECT_FILES_ROOT / _project_dir_name(project_name) / "sequences" / filename
+
+
+def _looks_like_sequence(text: str) -> bool:
+    head = text.lstrip()[:2000]
+    return head.startswith(">") or "LOCUS" in head.split("\n", 3)[0] or head.startswith("LOCUS")
+
+
+def add_project_sequence(
+    project_name: str, url: str = "", filename: str = "", content: str = ""
+) -> dict[str, Any]:
+    """Adds a sequence to a project, from a link (a GitHub file link works as
+    is) or from the file's own text. Adding the same file again reports it as
+    already added; the same name with different text replaces the file."""
+    projects = _read_projects()
+    project = _find_project(projects, project_name)
+    source = "uploaded"
+    if url.strip():
+        raw = url.strip()
+        match = _GITHUB_BLOB_RE.match(raw)
+        if match:
+            owner, repo, ref, path = match.groups()
+            raw = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
+        raw = _require_public_url(raw, "The sequence link")
+        try:
+            request = urllib.request.Request(raw, headers=_FETCH_HEADERS)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                body = response.read(_SEQUENCE_MAX_BYTES + 1)
+        except urllib.error.HTTPError as err:
+            raise HTTPException(
+                400, f"could not fetch the sequence: the link answered HTTP {err.code}"
+                + (" (a private repository cannot be read without a sign-in)" if err.code == 404 else "")
+            )
+        except (urllib.error.URLError, TimeoutError) as err:
+            raise HTTPException(400, f"could not fetch the sequence: {err}")
+        content = body.decode("utf-8", errors="replace")
+        filename = filename or urllib.parse.unquote(url.strip().split("?")[0].rstrip("/").rsplit("/", 1)[-1])
+        source = url.strip()
+    if len(content.encode("utf-8")) > _SEQUENCE_MAX_BYTES:
+        raise HTTPException(400, "that sequence file is over 2 MB")
+    if not _looks_like_sequence(content):
+        raise HTTPException(400, "that does not look like a GenBank or FASTA file")
+    stem = re.sub(r"[^A-Za-z0-9._-]", "-", Path(filename or "sequence").stem).strip("-.") or "sequence"
+    suffix = Path(filename).suffix.lower()
+    if suffix not in _SEQUENCE_EXTENSIONS:
+        suffix = ".fasta" if content.lstrip().startswith(">") else ".gbk"
+    safe_name = f"{stem}{suffix}"
+
+    path = _project_sequence_path(project_name, safe_name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sequences = project.setdefault("sequences", [])
+    existing = next((q for q in sequences if q.get("filename") == safe_name), None)
+    already = bool(existing and path.is_file() and path.read_text(encoding="utf-8") == content)
+    if not already:
+        path.write_text(content, encoding="utf-8")
+    if existing is None:
+        sequences.append({"id": _slugify(stem), "name": stem, "filename": safe_name, "source": source})
+    else:
+        existing["source"] = source
+    _write_projects(projects)
+    return {"project": project, "filename": safe_name, "already_added": already}
+
+
+def remove_project_sequence(project_name: str, filename: str) -> dict[str, Any]:
+    projects = _read_projects()
+    project = _find_project(projects, project_name)
+    project["sequences"] = [q for q in project.get("sequences", []) if q.get("filename") != filename]
+    _write_projects(projects)
+    return project
+
+
+def _sequence_summary(path: Path) -> dict[str, Any]:
+    """Length, shape and feature count read straight from a GenBank or FASTA
+    file, for the project's sequence list. Best effort: a field that cannot be
+    read is left out."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    summary: dict[str, Any] = {}
+    if text.lstrip().startswith(">"):
+        body = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith(">")]
+        summary["length"] = sum(len(line) for line in body)
+        return summary
+    locus = re.match(r"LOCUS\s+(\S+)\s+(\d+)\s+bp\s+(?:\S+\s+)?(circular|linear)?", text)
+    if locus:
+        summary["locus"] = locus.group(1)
+        summary["length"] = int(locus.group(2))
+        if locus.group(3):
+            summary["topology"] = locus.group(3)
+    in_features = False
+    features = 0
+    for line in text.splitlines():
+        if line.startswith("FEATURES"):
+            in_features = True
+        elif in_features and line[:1].strip():
+            break
+        elif in_features and re.match(r"^ {5}\S", line) and not line.lstrip().startswith("source"):
+            features += 1
+    if in_features:
+        summary["features"] = features
+    return summary
+
+
+def _container_sequences(container_dir: Path) -> list[tuple[str, dict[str, Any]]]:
+    """Sequences of every project this experiment belongs to, as
+    (project name, sequence record)."""
+    manifest = _read_manifest(container_dir) or {}
+    found: list[tuple[str, dict[str, Any]]] = []
+    wanted = set(manifest.get("projects", []))
+    for project in _read_projects():
+        if project["name"] in wanted:
+            for record in project.get("sequences", []):
+                if _project_sequence_path(project["name"], record["filename"]).is_file():
+                    found.append((project["name"], record))
+    return found
+
+
+_SEQVIZ_PLUGIN_LINE = "    - ../../plugins/seqviz/seqviz.mjs\n"
+
+
+def _sync_sequences(container_dir: Path, md_text: str) -> None:
+    """Makes an annotation that shows a sequence buildable and packable: the
+    container gets a copy of each sequence file it names under sequences/,
+    the seqviz plugin in its myst.yml, and the widget file beside the
+    annotation. Only acts when the annotation actually uses `{seqviz}`."""
+    if "{seqviz}" not in md_text:
+        return
+    by_name = {rec["filename"]: proj for proj, rec in _container_sequences(container_dir)}
+    for rel in set(re.findall(r"sequences/([A-Za-z0-9._-]+)", md_text)):
+        dest = container_dir / "sequences" / rel
+        if dest.is_file() or rel not in by_name:
+            continue
+        dest.parent.mkdir(exist_ok=True)
+        shutil.copy2(_project_sequence_path(by_name[rel], rel), dest)
+    widget = container_dir / "seqviz-widget.mjs"
+    if not widget.is_file():
+        shutil.copy2(RESOURCES_ROOT / "plugins" / "seqviz" / "seqviz-widget.mjs", widget)
+    myst_yml = container_dir / "myst.yml"
+    if myst_yml.is_file():
+        text = myst_yml.read_text(encoding="utf-8")
+        if "plugins/seqviz/seqviz.mjs" not in text and "  plugins:\n" in text:
+            lines = text.split("\n")
+            idx = lines.index("  plugins:")
+            j = idx + 1
+            while j < len(lines) and lines[j].startswith("    - "):
+                j += 1
+            lines.insert(j, _SEQVIZ_PLUGIN_LINE.rstrip("\n"))
+            myst_yml.write_text("\n".join(lines), encoding="utf-8")
+
+
 def tag_experiment(container: str, projects: list[str]) -> dict[str, Any]:
     container_dir = _container_dir(container)
     path = container_dir / "manifest.json"
@@ -1124,11 +1327,31 @@ def tag_experiment(container: str, projects: list[str]) -> dict[str, Any]:
     return {"container": container, "projects": seen}
 
 
-def create_experiment(title: str) -> dict[str, Any]:
+READOUT_TYPES = ("platereader", "microscopy")
+
+
+def _experiment_readout(container_dir: Path, manifest: dict[str, Any]) -> str:
+    """The kind of data this experiment produces, declared when it is created
+    (manifest "readout"). Older containers have no such field, so it is read
+    from an attached measurement's own instrument class, and falls back to a
+    plate reader, which is what every earlier container was.
+    """
+    declared = manifest.get("readout")
+    if declared in READOUT_TYPES:
+        return declared
+    for ref in sorted((container_dir / "measurements").glob("*.ref")):
+        if re.search(r"^instrument_class:\s*microscope\s*$", ref.read_text(encoding="utf-8"), re.MULTILINE):
+            return "microscopy"
+    return "platereader"
+
+
+def create_experiment(title: str, readout: str = "platereader") -> dict[str, Any]:
     """Implicit Phase 2 scope: mint the UUID and write the container skeleton
     before any chat turn exists, since nothing earlier in the MVP does this.
     """
     title = title.strip() or "Untitled experiment"
+    if readout not in READOUT_TYPES:
+        raise HTTPException(400, f"readout must be one of {', '.join(READOUT_TYPES)}")
     build_date = datetime.date.today().isoformat()
     slug = _slugify(title)
     dirname = f"{build_date.replace('-', '')}-{slug}"
@@ -1146,6 +1369,7 @@ def create_experiment(title: str) -> dict[str, Any]:
         "title": title,
         "build_date": build_date,
         "mode": "plan",
+        "readout": readout,
         "files": {
             "narrative": "experiment.md",
             "platemap": "build/platemap.csv",
@@ -1194,15 +1418,186 @@ def create_experiment(title: str) -> dict[str, Any]:
     return {"container": f"experiments/{dirname}", "id": experiment_id, "title": title}
 
 
+# Some hosts (Cloudflare in front of data.nucleus.engineering, for one) refuse
+# Python's default urllib User-Agent with a 403, so every fetch names itself.
+_FETCH_HEADERS = {"User-Agent": "nucleus-bench/0.1"}
+# Above this size the browser build records the server's size and ETag instead
+# of reading the whole file just to checksum it: the desktop app is where very
+# large data is meant to be handled.
+_HASH_URL_MAX_BYTES = 50 * 1024 * 1024
+
+
 def _sha256_url(url: str) -> str:
     digest = hashlib.sha256()
-    with urllib.request.urlopen(url, timeout=60) as response:
+    request = urllib.request.Request(url, headers=_FETCH_HEADERS)
+    with urllib.request.urlopen(request, timeout=60) as response:
         while True:
             chunk = response.read(1024 * 1024)
             if not chunk:
                 break
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _url_file_block(url: str) -> dict[str, Any]:
+    """The `file:` block of a .ref for a URL source: a real checksum for a
+    small file, or the server's own size and ETag (a version marker) for a
+    large one, found with a HEAD request that downloads nothing.
+    """
+    try:
+        head = urllib.request.Request(url, headers=_FETCH_HEADERS, method="HEAD")
+        with urllib.request.urlopen(head, timeout=30) as response:
+            size = int(response.headers.get("content-length") or 0)
+            etag = (response.headers.get("etag") or "").strip('"')
+    except urllib.error.HTTPError as err:
+        if err.code not in (405, 501):
+            raise
+        size, etag = 0, ""
+    if size > _HASH_URL_MAX_BYTES:
+        block: dict[str, Any] = {"url": url, "size_bytes": size}
+        if etag:
+            block["etag"] = etag
+        return block
+    return {"url": url, "sha256": _sha256_url(url)}
+
+
+_WELL_ID_RE = re.compile(r"^([A-Pa-p])0?(\d{1,2})$")
+
+
+def _seed_microscopy_wells(container_dir: Path, image_store: str) -> int:
+    """After an image store is attached, adds one viewer entry per platemap
+    well that is not there yet, so Analyze's Image viewer lists the plate's
+    wells instead of asking for a store path per well. A plate-level store
+    keeps each well at <store>/<row>/<column>/0. Returns how many were added.
+    """
+    _, rows = _read_platemap(container_dir)
+    path = container_dir / MICROSCOPY_FILENAME
+    state = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"wells": []}
+    have = {w.get("label") for w in state.get("wells", [])}
+    base = image_store.rstrip("/")
+    added = 0
+    for row in rows:
+        match = _WELL_ID_RE.match((row.get("Well") or "").strip())
+        if not match:
+            continue
+        letter, number = match.group(1).upper(), int(match.group(2))
+        label = f"{letter}{number}"
+        if label in have:
+            continue
+        have.add(label)
+        state.setdefault("wells", []).append({"label": label, "source": f"{base}/{letter}/{number}/0"})
+        added += 1
+    if added:
+        path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    return added
+
+
+_STORE_MARKER_FILES = (".zmetadata", ".zattrs", "zarr.json")
+
+
+def _store_marker(store_url: str) -> dict[str, str] | None:
+    """A light integrity marker for a zarr store: the checksum of its small
+    top-level metadata file. A store is a tree of many chunk files with no one
+    checksum, so this catches a rewritten or replaced store, not a change to a
+    single chunk. None when the store shows no metadata file at all.
+    """
+    base = store_url.rstrip("/")
+    for name in _STORE_MARKER_FILES:
+        try:
+            request = urllib.request.Request(f"{base}/{name}", headers=_FETCH_HEADERS)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                body = response.read(5 * 1024 * 1024)
+        except (urllib.error.URLError, TimeoutError):
+            continue
+        return {"file": name, "sha256": hashlib.sha256(body).hexdigest()}
+    return None
+
+
+def _check_url_file(file_block: dict[str, Any]) -> tuple[str, str]:
+    """Compares a .ref's recorded url file block with what the link serves now."""
+    url = _require_public_url(str(file_block["url"]), "The data link")
+    try:
+        head = urllib.request.Request(url, headers=_FETCH_HEADERS, method="HEAD")
+        with urllib.request.urlopen(head, timeout=30) as response:
+            size = int(response.headers.get("content-length") or 0)
+            etag = (response.headers.get("etag") or "").strip('"')
+    except urllib.error.HTTPError as err:
+        return "unreachable", f"the link answered HTTP {err.code}"
+    except (urllib.error.URLError, TimeoutError) as err:
+        return "unreachable", f"could not reach the link: {err}"
+    if file_block.get("sha256") and size <= _HASH_URL_MAX_BYTES:
+        if _sha256_url(url) == file_block["sha256"]:
+            return "unchanged", "checksum matches"
+        return "changed", "checksum differs from the one recorded"
+    notes = []
+    if file_block.get("etag"):
+        if etag != file_block["etag"]:
+            return "changed", "the server's ETag differs from the one recorded"
+        notes.append("ETag matches")
+    if file_block.get("size_bytes"):
+        if size != file_block["size_bytes"]:
+            return "changed", f"size is now {size} bytes, recorded {file_block['size_bytes']}"
+        notes.append("size matches")
+    if not notes:
+        if file_block.get("sha256"):
+            return "unchecked", (
+                f"link is reachable ({size} bytes), but it is too large to re-read here to compare "
+                "its checksum. The desktop app can verify it."
+            )
+        return "unchecked", "no checksum, ETag or size was recorded for this link"
+    return "unchanged", " and ".join(notes)
+
+
+def check_links(container: str) -> dict[str, Any]:
+    """Does each attached link still exist, and does it still hold the same
+    data? Only compares markers recorded at attach time (size and ETag, or a
+    checksum for a small file, or a store's metadata checksum), so it never
+    downloads a large file. Reports; it changes nothing.
+    """
+    container_dir = _container_dir(container)
+    results: list[dict[str, str]] = []
+    for ref in sorted((container_dir / "measurements").glob("*.ref")):
+        try:
+            doc = yaml.safe_load(ref.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        file_block = doc.get("file") or {}
+        if file_block.get("url"):
+            status, detail = _check_url_file(file_block)
+            results.append({"ref": ref.name, "kind": "Data", "link": file_block["url"],
+                            "status": status, "detail": detail})
+        elif file_block.get("path"):
+            local = (ref.parent / file_block["path"]).resolve()
+            if not local.is_file():
+                status, detail = "unreachable", "the local file is missing"
+            elif file_block.get("sha256") and _sha256_file(local) == file_block["sha256"]:
+                status, detail = "unchanged", "checksum matches"
+            else:
+                status, detail = "changed", "checksum differs from the one recorded"
+            results.append({"ref": ref.name, "kind": "Data", "link": str(file_block["path"]),
+                            "status": status, "detail": detail})
+        store = doc.get("image_store")
+        if store:
+            recorded = doc.get("image_store_marker") or {}
+            try:
+                now = _store_marker(_require_public_url(str(store), "The image store link"))
+            except HTTPException as err:
+                now, detail_err = None, str(err.detail)
+            else:
+                detail_err = ""
+            if now is None:
+                status, detail = "unreachable", detail_err or "no metadata file answered at the store link"
+            elif not recorded:
+                status, detail = "unchecked", "reachable, but no marker was recorded when it was attached"
+            elif recorded.get("sha256") == now["sha256"]:
+                status, detail = "unchanged", f"{now['file']} matches (a light check, not every chunk)"
+            else:
+                status, detail = "changed", f"{now['file']} differs from the one recorded"
+            results.append({"ref": ref.name, "kind": "Image store", "link": str(store),
+                            "status": status, "detail": detail})
+    return {"links": results}
 
 
 def attach_measurement(
@@ -1212,6 +1607,7 @@ def attach_measurement(
     instrument: str,
     instrument_class: str,
     read_type: str,
+    image_store: str = "",
 ) -> dict[str, Any]:
     """Pulled forward from the 'Build & measure' phase, after discussion:
     that phase's own merge-check and multi-measurement handling stay
@@ -1232,11 +1628,28 @@ def attach_measurement(
     if instrument_class not in ("platereader", "microscope"):
         raise HTTPException(400, "instrument_class must be 'platereader' or 'microscope'")
 
+    source_value = source_value.strip()
+    image_store = image_store.strip()
+    instrument = instrument.strip()
+    if not source_value and not image_store:
+        raise HTTPException(400, "Add a data file or link, an image store link, or both.")
+    if source_value and source_kind == "path" and LOGIN_PASSPHRASE:
+        raise HTTPException(400, "Local files can only be added in the desktop app. Use a link here.")
+    if source_value and source_kind == "url":
+        source_value = _require_public_url(source_value, "The data link")
+    if image_store:
+        image_store = _require_public_url(image_store, "The image store link")
+
     container_dir = _container_dir(container)
     measurements_dir = container_dir / "measurements"
     measurements_dir.mkdir(exist_ok=True)
 
-    if source_kind == "path":
+    file_block: dict[str, Any] = {}
+    sha256 = None
+    if not source_value:
+        # An image store with no table: the store is the whole measurement.
+        name_hint = image_store.rstrip("/").rsplit("/", 1)[-1] or "image-store"
+    elif source_kind == "path":
         source_path = Path(source_value).expanduser().resolve()
         if not source_path.is_file():
             raise HTTPException(400, f"no such file: {source_value}")
@@ -1247,33 +1660,79 @@ def attach_measurement(
         name_hint = source_path.stem
     else:
         try:
-            sha256 = _sha256_url(source_value)
+            file_block = _url_file_block(source_value)
         except (urllib.error.URLError, TimeoutError) as err:
             raise HTTPException(400, f"could not fetch the URL: {err}")
-        file_block = {"url": source_value, "sha256": sha256}
+        sha256 = file_block.get("sha256")
         name_hint = source_value.rstrip("/").rsplit("/", 1)[-1] or "measurement"
 
-    slug = _slugify(f"{instrument}-{name_hint}")
-    ref_path = measurements_dir / f"{slug}.ref"
-    suffix = 2
-    while ref_path.exists():
-        ref_path = measurements_dir / f"{slug}-{suffix}.ref"
-        suffix += 1
+    slug = _slugify(f"{instrument}-{name_hint}" if instrument else name_hint)
+    # Adding the same link again updates its record instead of making a copy.
+    def _link_key(block: dict[str, Any] | None, store: str | None) -> tuple[str, str]:
+        block = block or {}
+        return (str(block.get("url") or block.get("path") or ""), str(store or "").rstrip("/"))
+
+    new_key = _link_key(file_block, image_store)
+    ref_path = None
+    old_doc: dict[str, Any] | None = None
+    for existing in sorted(measurements_dir.glob("*.ref")):
+        try:
+            old = yaml.safe_load(existing.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue
+        if isinstance(old, dict) and new_key != ("", "") and _link_key(old.get("file"), old.get("image_store")) == new_key:
+            ref_path = existing
+            old_doc = old
+            break
+    if ref_path is None:
+        ref_path = measurements_dir / f"{slug}.ref"
+        suffix = 2
+        while ref_path.exists():
+            ref_path = measurements_dir / f"{slug}-{suffix}.ref"
+            suffix += 1
 
     doc = {
         "kind": "measurement",
-        "instrument": instrument,
+        "instrument": instrument or "unspecified",
         "instrument_class": instrument_class,
         "read_type": read_type or "unspecified",
-        "file": file_block,
+        **({"file": file_block} if file_block else {}),
         "platemap": "../build/platemap.csv",
     }
-    ref_path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
-
+    if image_store:
+        doc["image_store"] = image_store
+        store_marker = _store_marker(image_store)
+        if store_marker:
+            doc["image_store_marker"] = store_marker
     rel_ref = f"measurements/{ref_path.name}"
+    if old_doc is not None:
+        # The same link again: nothing to do if it still holds the same data.
+        unchanged = (
+            (old_doc.get("file") or {}) == (doc.get("file") or {})
+            and (old_doc.get("image_store_marker") or {}) == (doc.get("image_store_marker") or {})
+        )
+        if unchanged:
+            return {
+                "ok": True, "already_added": True, "ref": rel_ref,
+                "sha256": sha256, "size_bytes": file_block.get("size_bytes"),
+                "has_etag": bool(file_block.get("etag")), "image_store": bool(image_store),
+                "store_marker": (doc.get("image_store_marker") or {}).get("file"), "wells_added": 0,
+            }
+    ref_path.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
     _update_manifest(container_dir, status={"measurements_linked": True}, add_files={"measurements": [rel_ref]})
 
-    return {"ok": True, "ref": rel_ref, "sha256": sha256}
+    wells_added = _seed_microscopy_wells(container_dir, image_store) if image_store else 0
+    return {
+        "ok": True,
+        "updated": old_doc is not None,
+        "ref": rel_ref,
+        "sha256": sha256,
+        "size_bytes": file_block.get("size_bytes"),
+        "has_etag": bool(file_block.get("etag")),
+        "image_store": bool(image_store),
+        "store_marker": (doc.get("image_store_marker") or {}).get("file"),
+        "wells_added": wells_added,
+    }
 
 
 # Phase 3, chunk 2: the annotation editor and the block-insertion panel.
@@ -1305,7 +1764,15 @@ def _available_blocks(container_dir: Path) -> list[dict[str, str]]:
     if figures_dir.is_dir():
         for json_path in sorted(figures_dir.glob("*.json")):
             stem = json_path.stem
-            if not (figures_dir / f"{stem}.svg").is_file():
+            # A plate-reader figure is always an SVG; a microscopy crop
+            # (export_microscopy_crop) is always a PNG. Matches the same
+            # either-sibling check get_analyze_state's kept-figures list
+            # already uses, so a captured region is citable here too.
+            image_name = next(
+                (f"{stem}.{ext}" for ext in ("png", "svg") if (figures_dir / f"{stem}.{ext}").is_file()),
+                None,
+            )
+            if image_name is None:
                 continue
             try:
                 record = json.loads(json_path.read_text(encoding="utf-8"))
@@ -1315,8 +1782,17 @@ def _available_blocks(container_dir: Path) -> list[dict[str, str]]:
             blocks.append({
                 "id": f"figure-{stem}",
                 "label": f"Figure: {stem}",
-                "snippet": f"```{{figure}} figures/{stem}.svg\n:label: {stem}\n\n{caption}\n```",
+                "image": f"figures/{image_name}",
+                "caption": caption,
+                "snippet": f"```{{figure}} figures/{image_name}\n:label: {stem}\n\n{caption}\n```",
             })
+    for project_name, record in _container_sequences(container_dir):
+        blocks.append({
+            "id": f"sequence-{record['id']}",
+            "label": f"Sequence: {record['name']}",
+            "kind": "sequence",
+            "snippet": f":::{{seqviz}} sequences/{record['filename']}\n:height: 400px\n:::",
+        })
     return blocks
 
 
@@ -1331,6 +1807,7 @@ def get_write_state(container: str) -> dict[str, Any]:
 def save_experiment_md(container: str, content: str) -> dict[str, Any]:
     container_dir = _container_dir(container)
     (container_dir / "experiment.md").write_text(content, encoding="utf-8")
+    _sync_sequences(container_dir, content)
     has_narrative = any(line.strip() and not line.strip().startswith("#") for line in content.splitlines())
     _update_manifest(container_dir, status={"annotation_written": has_narrative})
     return {"ok": True}
@@ -1444,9 +1921,53 @@ async def _get_chat_session(container: str, visitor: str = "") -> ClaudeSDKClien
 MYST_BUILD_TIMEOUT = 180  # a cold run downloads and caches a template; later runs are fast
 
 
+def _myst_command() -> tuple[list[str], str] | None:
+    """The argv to run `myst` with, and the directory to prepend to `PATH` for it.
+
+    Checks a bundled `node-myst` first, built by `packaging/build_node_bundle.py`
+    into `RESOURCES_ROOT`. Runs its `node` directly against its own
+    `node_modules/.bin/myst`, rather than relying on a shebang line and `PATH`
+    alone, since a packaged `.app` launched from Finder inherits no `PATH` myst
+    could find its own `node` through otherwise. myst also shells out internally
+    to check its own `node`/`npm` versions, so that bundled `node`'s directory
+    still has to go on `PATH` too, not just be the one invoked here. Falls back to
+    `_find_executable("myst")` on the system's own PATH, exactly as before this
+    bundling work, with nothing to prepend. Returns None if neither is available.
+    """
+    bundled_dir = RESOURCES_ROOT / "node-myst"
+    bundled_node = bundled_dir / "bin" / "node"
+    bundled_myst = bundled_dir / "node_modules" / ".bin" / "myst"
+    if bundled_node.is_file() and bundled_myst.is_file():
+        return [str(bundled_node), str(bundled_myst)], str(bundled_dir / "bin")
+    myst_bin = _find_executable("myst")
+    if myst_bin is None:
+        return None
+    return [myst_bin], ""
+
+
 def build_preview(container: str) -> dict[str, Any]:
     container_dir = _container_dir(container)
+    narrative = container_dir / "experiment.md"
+    if narrative.is_file():
+        _sync_sequences(container_dir, narrative.read_text(encoding="utf-8"))
+    # Containers made before the pin still say `template: article-theme`.
+    myst_yml = container_dir / "myst.yml"
+    if myst_yml.is_file():
+        text = myst_yml.read_text(encoding="utf-8")
+        if "template: article-theme\n" in text:
+            myst_yml.write_text(
+                text.replace("template: article-theme\n", f"template: {MYST_THEME_TEMPLATE}\n"),
+                encoding="utf-8",
+            )
     url_path = f"/{container}/_build/html"
+    command = _myst_command()
+    if command is None:
+        raise HTTPException(
+            500,
+            "the `myst` CLI is not installed or not on PATH. Install Node.js, then "
+            "`npm install -g mystmd`.",
+        )
+    argv, extra_path_dir = command
     # mystmd's own build log names this exact fix: "To set a baseurl (e.g.
     # GitHub pages) use the BASE_URL environment variable." Without it, every
     # asset path in the built HTML is root-relative, which 404s here, since
@@ -1454,19 +1975,21 @@ def build_preview(container: str) -> dict[str, Any]:
     # from the server's own root. Confirmed by a real build: unset, every JS
     # and CSS asset 404s and the platemap widget never renders; set, it works.
     env = {**os.environ, "BASE_URL": url_path}
-    myst_bin = _find_executable("myst")
-    if myst_bin is None:
-        raise HTTPException(
-            500,
-            "the `myst` CLI is not installed or not on PATH. Install Node.js, then "
-            "`npm install -g mystmd`.",
-        )
+    if extra_path_dir:
+        env["PATH"] = f"{extra_path_dir}{os.pathsep}{env.get('PATH', '')}"
     try:
         result = subprocess.run(
-            [myst_bin, "build", "--html", "--ci"],
+            [*argv, "build", "--html", "--ci"],
             cwd=container_dir,
             capture_output=True,
             text=True,
+            # myst's own output has emoji in it ("\U0001f50c Platemap Plugin...").
+            # A packaged `.app` launched from Finder sets no locale environment
+            # variables, so `text=True`'s default decoding falls back to ASCII,
+            # not UTF-8, and raises UnicodeDecodeError on that output. Found by
+            # actually calling this endpoint inside a frozen build for the first
+            # time, with a bundled myst to call at all.
+            encoding="utf-8",
             timeout=MYST_BUILD_TIMEOUT,
             env=env,
         )
@@ -1492,7 +2015,23 @@ def build_preview(container: str) -> dict[str, Any]:
 # `ClaudeAgentOptions` is fixed once a session connects, so a session locked
 # to three tools with no execution cannot also be the one that writes and
 # runs code.
-CDK_PYTHON = DATA_ROOT / ".venv-cdk" / "bin" / "python3"
+def _cdk_python() -> Path:
+    """The bundled `venv-cdk/bin/python3.12` first, built by
+    `packaging/build_cdk_bundle.py` into `RESOURCES_ROOT`, a read-only part of the
+    signed bundle in a packaged `.app`. Falls back to `DATA_ROOT/.venv-cdk`, the
+    documented path for a user installing their own `nucleus-cdk`. A dev checkout
+    always takes this fallback, since no `venv-cdk` resource exists there and
+    `RESOURCES_ROOT`/`DATA_ROOT` are the same directory anyway. See
+    `PORTABILITY-SCOPE.md` for why a bundled `.venv-cdk` needs this build step
+    rather than a plain copy.
+    """
+    bundled = RESOURCES_ROOT / "venv-cdk" / "bin" / "python3.12"
+    if bundled.is_file():
+        return bundled
+    return DATA_ROOT / ".venv-cdk" / "bin" / "python3"
+
+
+CDK_PYTHON = _cdk_python()
 CDK_TIMEOUT = 180  # CDK's own imports (torch, imaging libraries) are not fast to load
 
 # WEBHOST-SCOPE.md central question 2: every subprocess that runs script
@@ -1507,13 +2046,22 @@ CDK_TIMEOUT = 180  # CDK's own imports (torch, imaging libraries) are not fast t
 # reading credentials.json directly off disk by path; that needs a real
 # OS-user boundary, named as an escalation path in WEBHOST-SCOPE.md, not
 # built in this pass.
-CDK_MEMORY_LIMIT_MB = 4096
+# A host with many cores can need more address space than this default (thread
+# stacks and malloc arenas count toward RLIMIT_AS), so it can be raised by env.
+CDK_MEMORY_LIMIT_MB = int(os.environ.get("NUCLEUS_BENCH_CDK_MEMORY_MB", "4096"))
 
 
 def _minimal_subprocess_env(**extra: str) -> dict[str, str]:
     base = {
         key: os.environ[key]
-        for key in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+        # The *_NUM_THREADS caps matter on a many-core host: the RLIMIT_AS cap
+        # below counts every thread's stack, so OpenBLAS starting one thread per
+        # core (48 on Railway) fails with pthread_create errors. A host sets
+        # these to a small number; unset, nothing changes.
+        for key in (
+            "PATH", "HOME", "LANG", "LC_ALL", "TMPDIR",
+            "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "MALLOC_ARENA_MAX",
+        )
         if key in os.environ
     }
     base.update(extra)
@@ -1572,7 +2120,25 @@ CDK_API_GUIDANCE = (
     "own seaborn or matplotlib plotting code -- read it for the data-loading pattern "
     "(load_platereader_data, the .ref file, the platemap), not as a model for the analysis or "
     "plotting code itself. When unsure what nucleus-cdk exposes, read its own installed source "
-    "directly rather than reimplementing something it may already do."
+    "directly rather than reimplementing something it may already do. "
+    "MICROSCOPY: if this container's measurements are a per-object parquet (a .parquet file in "
+    "measurements/, or a .ref whose note names one), use `from cdk.analysis import cell as m`, "
+    "not PlateReaderData. First read an existing script under _drafts/ or figures/ for the exact "
+    "load pattern, then copy it: m.load(parquet_path, platemap_path, sample=None) returns one row "
+    "per liposome with the platemap merged on Well, so columns like Name, Person, Membrane and "
+    "DNA are available, plus Timepoint, Well, Volume (um^3), and 'Intensity Mean (GFP)' style "
+    "channel columns. Pick the per-object table that is stored locally in measurements/ (a "
+    "sampled copy of the full table is fine, and its note says so); never download the full file. "
+    "To plot a subset, filter the dataframe first, for example data[data.Name.isin([...])]. "
+    "Ready-made plots, all taking the dataframe plus hue= or facet=: m.plot_quantile_ribbon "
+    "(median and bands over time), m.plot_positive_fraction, m.plot_size_expression "
+    "(timepoints=[...]), m.plot_ecdf, m.plot_density_over_time, m.plot_summary, m.plot_size, "
+    "m.plot_fogplot. They return a seaborn FacetGrid or a matplotlib figure: save it with "
+    "(g.figure if getattr(g, 'figure', None) is not None else g).savefig(OUT). "
+    "m.plot_cell_grid(data, zarr_url, n=4, pyramid_level=2) draws onto the current "
+    "matplotlib figure instead and returns a dataframe, so save plt.gcf(). Always call "
+    "matplotlib.use('Agg') before importing m. Write the plotting script in one shot; do not "
+    "run probe scripts to inspect signatures."
 )
 
 WRITE_SYSTEM_PROMPT = (
@@ -1629,6 +2195,33 @@ def _run_cdk_script_file(script_path: Path, cwd: Path, svg_path: Path) -> dict[s
     return {"ok": True, "log": log}
 
 
+def _render_png_sibling(script_path: Path, cwd: Path, svg_path: Path) -> bool:
+    """Best effort: runs the same figure script once more with its output
+    pointed at a .png beside the .svg, at 200 dpi. Write embeds the PNG in the
+    devnote (a MyST figure block), since a PNG renders the same everywhere the
+    devnote is read, while the SVG stays the editable original. The script is
+    copied under a temporary name in the same folder, because figure scripts
+    find the container from their own location. A failure here never fails
+    the keep: the figure is still usable as an SVG.
+    """
+    png_path = svg_path.with_suffix(".png")
+    temp_path = script_path.parent / f".render-png-{script_path.name}"
+    try:
+        source = script_path.read_text(encoding="utf-8")
+        source = source.replace(svg_path.name, png_path.name)
+        temp_path.write_text(
+            "import matplotlib as _mpl\n_mpl.rcParams['savefig.dpi'] = 200\n" + source,
+            encoding="utf-8",
+        )
+        png_path.unlink(missing_ok=True)
+        _run_cdk_subprocess([str(CDK_PYTHON), str(temp_path)], cwd, CDK_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    finally:
+        temp_path.unlink(missing_ok=True)
+    return png_path.is_file()
+
+
 def run_cdk_script(
     container: str, script: str, output_name: str, caption: str, conditions_shown: list[str]
 ) -> dict[str, Any]:
@@ -1646,6 +2239,7 @@ def run_cdk_script(
     run_result = _run_cdk_script_file(script_path, container_dir, svg_path)
     if not run_result["ok"]:
         return run_result
+    has_png = _render_png_sibling(script_path, container_dir, svg_path)
 
     # The figure record matches MANIFEST_V0.md's own schema, as far as this
     # tool can fill it in automatically. The measurement pin is left out
@@ -1668,7 +2262,14 @@ def run_cdk_script(
     _update_manifest(
         container_dir,
         status={"figures_generated": True},
-        add_files={"figures": [f"figures/{safe_name}.py", f"figures/{safe_name}.svg", f"figures/{safe_name}.json"]},
+        add_files={
+            "figures": [
+                f"figures/{safe_name}.py",
+                f"figures/{safe_name}.svg",
+                *([f"figures/{safe_name}.png"] if has_png else []),
+                f"figures/{safe_name}.json",
+            ]
+        },
     )
 
     return {
@@ -1781,6 +2382,129 @@ def run_cdk_draft(
     }
 
 
+_SOURCE_PATH_RE = re.compile(r'"(measurements|build)"\s*/\s*"([A-Za-z0-9_.-]+)"')
+
+
+def _script_sources(container_dir: Path, script_path: Path) -> list[dict[str, Any]]:
+    """The data and platemap files a figure script reads, found from the
+    quoted `"folder" / "name"` path pairs it builds. Shown in Analyze so a
+    scientist can see which files a figure came from, not just that it came
+    from "the data". A measurement file that a .ref note describes (for
+    example a slim sample of a larger linked table) carries that note.
+    """
+    if not script_path.is_file():
+        return []
+    text = script_path.read_text(encoding="utf-8")
+    sources: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for folder, name in _SOURCE_PATH_RE.findall(text):
+        rel = f"{folder}/{name}"
+        path = container_dir / rel
+        if rel in seen or not path.is_file():
+            continue
+        seen.add(rel)
+        item: dict[str, Any] = {
+            "role": "Platemap" if folder == "build" else "Data",
+            "path": rel,
+            "sha256": (_sha256_file(path) or "")[:12],
+            "size_bytes": path.stat().st_size,
+        }
+        if folder == "measurements":
+            for ref in sorted((container_dir / "measurements").glob("*.ref")):
+                ref_text = ref.read_text(encoding="utf-8")
+                if name in ref_text:
+                    note = re.search(r"^note:\s*(.+)$", ref_text, re.MULTILINE)
+                    item["ref"] = f"measurements/{ref.name}"
+                    if note:
+                        item["note"] = note.group(1).strip()
+                    break
+        sources.append(item)
+    return sources
+
+
+def _first_image_store(container_dir: Path) -> str | None:
+    """The zarr store link an attached measurement carries, if any, so the
+    image viewer can start from it instead of asking for it a second time.
+    """
+    for ref in sorted((container_dir / "measurements").glob("*.ref")):
+        try:
+            doc = yaml.safe_load(ref.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue
+        if isinstance(doc, dict) and doc.get("image_store"):
+            return str(doc["image_store"])
+    return None
+
+
+def _analysis_inputs(container_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    """What an analysis in this container is based on, for the top of the
+    Analyze screen: the attached measurements (one entry per distinct link),
+    any data files sitting in measurements/ that figure scripts can read
+    directly, and the platemap. Shown whether or not a draft exists yet, so
+    it is clear before the first figure which data and platemap it will use.
+    """
+    measurements: list[dict[str, Any]] = []
+    by_link: dict[str, dict[str, Any]] = {}
+    mdir = container_dir / "measurements"
+    for ref in sorted(mdir.glob("*.ref")):
+        try:
+            doc = yaml.safe_load(ref.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        file_block = doc.get("file") or {}
+        link = file_block.get("url") or file_block.get("path")
+        if not link:
+            if doc.get("image_store"):
+                # A measurement that is only an image store, no table.
+                measurements.append({
+                    "ref": f"measurements/{ref.name}",
+                    "instrument": doc.get("instrument"),
+                    "link": None,
+                    "is_url": False,
+                    "size_bytes": None,
+                    "has_etag": False,
+                    "sha256": None,
+                    "image_store": doc.get("image_store"),
+                    "note": doc.get("note"),
+                    "copies": 1,
+                })
+            continue
+        if link in by_link:
+            by_link[link]["copies"] += 1
+            continue
+        entry = {
+            "ref": f"measurements/{ref.name}",
+            "instrument": doc.get("instrument"),
+            "link": str(link),
+            "is_url": bool(file_block.get("url")),
+            "size_bytes": file_block.get("size_bytes"),
+            "has_etag": bool(file_block.get("etag")),
+            "sha256": (file_block.get("sha256") or "")[:12] or None,
+            "image_store": doc.get("image_store"),
+            "note": doc.get("note"),
+            "copies": 1,
+        }
+        by_link[link] = entry
+        measurements.append(entry)
+    local_files = [
+        {"path": f"measurements/{f.name}", "size_bytes": f.stat().st_size}
+        for f in sorted(mdir.iterdir())
+        if f.is_file() and f.suffix != ".ref" and not f.name.startswith(".")
+    ] if mdir.is_dir() else []
+    platemap_path = container_dir / "build" / "platemap.csv"
+    platemap = None
+    if platemap_path.is_file():
+        _, rows = _read_platemap(container_dir)
+        platemap = {
+            "path": "build/platemap.csv",
+            "sha256": (_sha256_file(platemap_path) or "")[:12],
+            "wells": len(rows),
+        }
+    return {"measurements": measurements, "local_files": local_files, "platemap": platemap}
+
+
 def get_analyze_state(container: str) -> dict[str, Any]:
     container_dir = _container_dir(container)
     drafts_dir = container_dir / DRAFTS_DIRNAME
@@ -1806,6 +2530,7 @@ def get_analyze_state(container: str) -> dict[str, Any]:
                 "conditions_shown": sidecar.get("conditions_shown", []),
                 "cdk_version": sidecar.get("cdk_version"),
                 "kept_as": sidecar.get("kept_as"),
+                "sources": _script_sources(container_dir, drafts_dir / f"draft-{entry}.py"),
             })
 
     manifest = _read_manifest(container_dir) or {}
@@ -1850,6 +2575,10 @@ def get_analyze_state(container: str) -> dict[str, Any]:
         "kept": kept,
         "manifest_version": manifest.get("version"),
         "mode": manifest.get("mode"),
+        "readout": _experiment_readout(container_dir, manifest),
+        "measurements_count": len(manifest.get("files", {}).get("measurements", [])),
+        "image_store": _first_image_store(container_dir),
+        "inputs": _analysis_inputs(container_dir, manifest),
     }
 
 
@@ -1880,6 +2609,24 @@ def _is_private_or_local_host(hostname: str) -> bool:
     return False
 
 
+def _require_public_url(value: str, what: str) -> str:
+    """The URL a scientist types, checked before this server fetches it: an
+    http(s) address that does not resolve to a private or internal host.
+    Shared by the microscopy well picker and Attach measurement.
+    """
+    value = value.strip()
+    if not _SOURCE_URL_RE.match(value):
+        raise HTTPException(400, f"{what} must be an http:// or https:// URL")
+    hostname = urlparse(value).hostname
+    if not hostname or _is_private_or_local_host(hostname):
+        raise HTTPException(
+            400,
+            "This URL points at a private, local, or otherwise internal address, which "
+            "this app will not fetch.",
+        )
+    return value
+
+
 def get_microscopy_state(container: str) -> dict[str, Any]:
     """A plain list of {label, source} pairs a scientist has pointed the
     Analyze microscopy viewer at, one container_dir/microscopy.json per
@@ -1907,16 +2654,8 @@ def set_microscopy_well(
     if not label:
         raise HTTPException(400, "label is required")
     source = source.strip()
-    if source and not _SOURCE_URL_RE.match(source):
-        raise HTTPException(400, "source must be an http:// or https:// URL")
     if source:
-        hostname = urlparse(source).hostname
-        if not hostname or _is_private_or_local_host(hostname):
-            raise HTTPException(
-                400,
-                "This URL points at a private, local, or otherwise internal address, which "
-                "this app will not fetch.",
-            )
+        source = _require_public_url(source, "source")
 
     container_dir = _container_dir(container)
     path = container_dir / MICROSCOPY_FILENAME
@@ -1944,7 +2683,14 @@ MICROSCOPY_CROP_PYTHONPATH = str(RESOURCES_ROOT / "app")
 
 
 def export_microscopy_crop(
-    container: str, well_label: str, bbox: list[int], output_name: str, caption: str
+    container: str,
+    well_label: str,
+    bbox: list[int],
+    output_name: str,
+    caption: str,
+    colors: list[str] | None = None,
+    contrast_limits: list[list[int]] | None = None,
+    timepoint: int = 0,
 ) -> dict[str, Any]:
     """Crops the given well's own store to `bbox`, at whatever colors and
     contrast that well already has (set_microscopy_well above), and saves
@@ -1966,13 +2712,15 @@ def export_microscopy_crop(
     well = next((w for w in microscopy_state["wells"] if w.get("label") == well_label), None)
     if well is None:
         raise HTTPException(400, f"no well named {well_label!r} on this container")
-    colors = well.get("colors") or []
-    contrast_limits = well.get("contrast_limits") or []
+    # The viewer's live settings first, then what the well saved.
+    if not (colors and contrast_limits):
+        colors = well.get("colors") or []
+        contrast_limits = well.get("contrast_limits") or []
     if not colors or not contrast_limits:
         raise HTTPException(
             400,
-            f"well {well_label!r} has no colors/contrast_limits set -- add them on the "
-            "well before exporting a crop from it",
+            "could not read the colors and contrast from the viewer, and well "
+            f"{well_label!r} has none saved -- set them on the well, then export again",
         )
 
     container_dir = _container_dir(container)
@@ -1996,6 +2744,7 @@ def export_microscopy_crop(
         f"    contrast_limits={[tuple(pair) for pair in contrast_limits]!r},\n"
         f"    output_path={f'figures/{safe_name}.png'!r},\n"
         f"    label={well_label!r},\n"
+        f"    timepoint={int(timepoint)!r},\n"
         ")\n"
     ).format(name=safe_name)
     script_path.write_text(script, encoding="utf-8")
@@ -2026,6 +2775,7 @@ def export_microscopy_crop(
         "colors": colors,
         "contrast_limits": contrast_limits,
         "bbox": bbox,
+        "timepoint": int(timepoint),
     }
     json_path = figures_dir / f"{safe_name}.json"
     json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -2314,6 +3064,79 @@ STATUS_LABELS = {
 }
 
 
+_PACK_REF_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./\\-]*\.[A-Za-z0-9]+")
+
+
+def _pack_groups(container_dir: Path, manifest: dict[str, Any]) -> dict[str, list[str]]:
+    """What a pack contains, by group, as paths relative to the container.
+
+    Always: the annotation (the narrative MyST file), the platemap, and the
+    data links (the measurements/*.ref files, which hold links and checksums,
+    not the data). Optional: figures, and only those the annotation uses,
+    each with the script and settings file that make it. A figure that the
+    annotation does not mention stays out of the pack.
+    """
+    files = manifest.get("files") or {}
+    root = container_dir.resolve()
+
+    def existing(rel: str) -> bool:
+        path = (container_dir / rel).resolve()
+        return path.is_file() and root in path.parents
+
+    narrative = files.get("narrative") or "experiment.md"
+    platemap = files.get("platemap") or "build/platemap.csv"
+    groups: dict[str, list[str]] = {
+        "annotation": [narrative] if existing(narrative) else [],
+        "platemap": [platemap] if existing(platemap) else [],
+        "data links": sorted(
+            f"measurements/{ref.name}" for ref in (container_dir / "measurements").glob("*.ref")
+        ),
+        "sequences": [],
+        "figures": [],
+    }
+    narrative_path = container_dir / narrative
+    text = narrative_path.read_text(encoding="utf-8") if narrative_path.is_file() else ""
+    for match in _PACK_REF_RE.finditer(text):
+        rel = match.group(0)
+        if rel.startswith("sequences/") and existing(rel) and rel not in groups["sequences"]:
+            groups["sequences"].append(rel)
+            continue
+        if not rel.startswith("figures/") or not existing(rel):
+            continue
+        stem = (container_dir / rel).with_suffix("")
+        for sibling in sorted(stem.parent.glob(f"{stem.name}.*")):
+            sibling_rel = f"figures/{sibling.name}"
+            if sibling.is_file() and sibling_rel not in groups["figures"]:
+                groups["figures"].append(sibling_rel)
+    return groups
+
+
+def _annotation_files(container_dir: Path, manifest: dict[str, Any]) -> list[str]:
+    """Every path a pack copies, in group order."""
+    return [path for paths in _pack_groups(container_dir, manifest).values() for path in paths]
+
+
+def _pack_contents(container_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    """The Pack screen's contents list. What the scientist put in, by name:
+    the data files and image stores they linked (the .ref records behind them
+    stay out of sight, though a pack still carries them), not the record
+    files. Empty groups are kept, so a missing platemap or data shows as
+    missing rather than silently absent."""
+    groups = _pack_groups(container_dir, manifest)
+    inputs: list[str] = []
+    for rel in groups["data links"]:
+        try:
+            doc = yaml.safe_load((container_dir / rel).read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError:
+            continue
+        block = doc.get("file") or {}
+        for link in (block.get("url") or block.get("path"), doc.get("image_store")):
+            if link and link not in inputs:
+                inputs.append(str(link))
+    groups["data links"] = inputs
+    return groups
+
+
 def get_completeness(container: str) -> dict[str, Any]:
     container_dir = _container_dir(container)
     manifest = _read_manifest(container_dir)
@@ -2330,7 +3153,7 @@ def get_completeness(container: str) -> dict[str, Any]:
         "version": manifest.get("version"),
         "title": manifest.get("title"),
         "items": items,
-        "contents": manifest.get("files", {}),
+        "contents": _pack_contents(container_dir, manifest),
         "notes": manifest.get("open_items", []),
     }
 
@@ -2356,13 +3179,29 @@ def pack_container(container: str) -> dict[str, Any]:
     pack_dir = container_dir / "_packs" / f"v{version}"
     if pack_dir.exists():
         raise HTTPException(409, f"version {version} is already packed, at _packs/v{version}")
-    pack_dir.mkdir(parents=True)
 
-    files = manifest.get("files", {})
-    paths = [p for p in (files.get("narrative"), files.get("platemap"),
-                          files.get("composition"), files.get("provenance")) if p]
-    for key in ("parts", "measurements", "figures"):
-        paths.extend(files.get(key, []))
+    # Only the annotation and what it uses (see _annotation_files).
+    paths = [p for p in _annotation_files(container_dir, manifest) if (container_dir / p).is_file()]
+
+    # Nothing new since the last pack: do not make another version.
+    last_dir = container_dir / "_packs" / f"v{version - 1}"
+    if version > 1 and last_dir.is_dir():
+        last_files = {
+            p.relative_to(last_dir).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in last_dir.rglob("*")
+            if p.is_file() and p.name != "manifest.json"
+        }
+        now_files = {p: hashlib.sha256((container_dir / p).read_bytes()).hexdigest() for p in paths}
+        if last_files == now_files:
+            return {
+                "ok": True,
+                "unchanged": True,
+                "version": version - 1,
+                "pack_dir": f"{container}/_packs/v{version - 1}",
+                "files": paths,
+                "next_version": version,
+            }
+    pack_dir.mkdir(parents=True)
 
     copied = []
     for rel_path in paths:
@@ -2469,7 +3308,19 @@ def push_pack(container: str, version: int | None = None) -> dict[str, Any]:
             raise HTTPException(502, f"GitHub push failed for {repo_path}: {put_status} {put_result}")
         pushed.append(repo_path)
 
-    return {"ok": True, "repo": github_repo, "path": repo_prefix, "version": target_version, "files": pushed}
+    # Where to look at it: the folder on GitHub, and the annotation, which
+    # GitHub shows as a rendered page.
+    status, repo_info = _github_request("GET", f"/repos/{owner}/{repo}", github_token)
+    branch = (repo_info or {}).get("default_branch") if status == 200 else None
+    base_url = f"https://github.com/{github_repo}"
+    folder_url = f"{base_url}/tree/{branch}/{repo_prefix}" if branch else f"{base_url}/tree/HEAD/{repo_prefix}"
+    narrative_url = (
+        f"{base_url}/blob/{branch}/{repo_prefix}/experiment.md" if branch else None
+    )
+    return {
+        "ok": True, "repo": github_repo, "path": repo_prefix, "version": target_version,
+        "files": pushed, "url": folder_url, "annotation_url": narrative_url,
+    }
 
 
 app = FastAPI()
@@ -2525,6 +3376,7 @@ class WriteAndCheckRequest(BaseModel):
 
 class CreateExperimentRequest(BaseModel):
     title: str
+    readout: str = "platereader"
 
 
 class UploadPlatemapRequest(BaseModel):
@@ -2547,11 +3399,12 @@ class WorkbookCellEditRequest(BaseModel):
 
 class AttachMeasurementRequest(BaseModel):
     container: str = DEFAULT_CONTAINER
-    source_kind: str
-    source_value: str
-    instrument: str
+    source_kind: str = "url"
+    source_value: str = ""
+    instrument: str = ""
     instrument_class: str
     read_type: str = ""
+    image_store: str = ""
 
 
 class PreviewRequest(BaseModel):
@@ -2612,6 +3465,13 @@ class MicroscopyCropRequest(BaseModel):
     bbox: list[int]
     output_name: str
     caption: str = ""
+    # What the viewer is showing right now (its own channel panel). When
+    # given, these win over whatever the well has saved, so the export
+    # matches the screen.
+    colors: list[str] = []
+    contrast_limits: list[list[int]] = []
+    # The viewer's T slider, so the export shows the same timepoint.
+    timepoint: int = 0
 
 
 class CreateProjectRequest(BaseModel):
@@ -2771,11 +3631,45 @@ def post_workbook_cell(body: WorkbookCellEditRequest) -> dict[str, Any]:
     return edit_workbook_cell(body.container, body.sheet, body.row, body.col, body.value)
 
 
+@app.post("/api/pick-file")
+def post_pick_file() -> dict[str, Any]:
+    """Opens the operating system's own file chooser on the machine running
+    this server and returns the chosen path. Only meaningful when the server
+    runs on the scientist's own computer (the desktop app, or a local dev
+    checkout in a browser): a hosted deployment's "this machine" is not the
+    visitor's, so it refuses. Without it, a plain browser can only paste a
+    path, since a browser never reveals a chosen file's real location.
+    """
+    if LOGIN_PASSPHRASE:
+        raise HTTPException(400, "Choosing a local file is only available in the desktop app.")
+    if sys.platform != "darwin":
+        raise HTTPException(501, "No file chooser is available here. Paste the file's full path instead.")
+    result = subprocess.run(
+        ["osascript", "-e", 'POSIX path of (choose file with prompt "Choose a measurement file")'],
+        capture_output=True, text=True, timeout=600,
+    )
+    if result.returncode != 0:
+        return {"path": None}  # cancelled
+    return {"path": result.stdout.strip() or None}
+
+
+@app.get("/api/app-info")
+def get_app_info() -> dict[str, Any]:
+    # A deployment behind the access gate is a hosted one, where "a local
+    # file" would mean a file on the server, not on the visitor's computer.
+    return {"hosted": bool(LOGIN_PASSPHRASE)}
+
+
+@app.get("/api/links/check")
+def get_links_check(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
+    return check_links(container)
+
+
 @app.post("/api/measurements/attach")
 def post_attach_measurement(body: AttachMeasurementRequest) -> dict[str, Any]:
     return attach_measurement(
         body.container, body.source_kind, body.source_value,
-        body.instrument, body.instrument_class, body.read_type,
+        body.instrument, body.instrument_class, body.read_type, body.image_store,
     )
 
 
@@ -2786,7 +3680,7 @@ def get_experiments() -> list[dict[str, Any]]:
 
 @app.post("/api/experiments")
 def post_create_experiment(body: CreateExperimentRequest) -> dict[str, Any]:
-    return create_experiment(body.title)
+    return create_experiment(body.title, body.readout)
 
 
 @app.get("/api/projects")
@@ -2807,6 +3701,36 @@ def post_tag_experiment(body: TagExperimentRequest) -> dict[str, Any]:
 @app.get("/api/project")
 def get_project_endpoint(name: str) -> dict[str, Any]:
     return get_project(name)
+
+
+class ProjectSequenceRequest(BaseModel):
+    project: str
+    url: str = ""
+    filename: str = ""
+    content: str = ""
+
+
+class RemoveProjectSequenceRequest(BaseModel):
+    project: str
+    filename: str
+
+
+@app.post("/api/project/sequences")
+def post_project_sequence(body: ProjectSequenceRequest) -> dict[str, Any]:
+    return add_project_sequence(body.project, body.url, body.filename, body.content)
+
+
+@app.post("/api/project/sequences/remove")
+def post_remove_project_sequence(body: RemoveProjectSequenceRequest) -> dict[str, Any]:
+    return remove_project_sequence(body.project, body.filename)
+
+
+@app.get("/api/project/sequence-file")
+def get_project_sequence_file(project: str, filename: str) -> Response:
+    path = _project_sequence_path(project, filename)
+    if not path.is_file() or path.parent != _project_sequence_path(project, "x").parent:
+        raise HTTPException(404, "no such sequence")
+    return Response(path.read_text(encoding="utf-8"), media_type="text/plain")
 
 
 @app.post("/api/project/notes")
@@ -2863,10 +3787,57 @@ def post_microscopy_well(body: MicroscopyWellRequest) -> dict[str, Any]:
     )
 
 
+def _store_plate_wells(store_url: str) -> list[dict[str, str]]:
+    """The wells a plate-level OME-Zarr store lists in its own metadata, as
+    [{"label": "D5", "path": "D/5", "source": "<store>/D/5/0"}], in the
+    store's order. Empty when the store is not a plate or cannot be read.
+    """
+    base = _require_public_url(store_url, "The image store link").rstrip("/")
+    plate = None
+    for name in ("zarr.json", ".zattrs"):
+        try:
+            request = urllib.request.Request(f"{base}/{name}", headers=_FETCH_HEADERS)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                doc = json.loads(response.read(5 * 1024 * 1024))
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            continue
+        attrs = doc.get("attributes", doc) if isinstance(doc, dict) else {}
+        plate = (attrs.get("ome") or attrs).get("plate")
+        if plate:
+            break
+    wells: list[dict[str, str]] = []
+    for entry in (plate or {}).get("wells", []):
+        path = str(entry.get("path", "")).strip("/")
+        row, _, column = path.partition("/")
+        if not (row and column.isdigit()):
+            continue
+        wells.append(
+            {"label": f"{row.upper()}{int(column)}", "path": path, "source": f"{base}/{path}/0"}
+        )
+    return wells
+
+
+@app.get("/api/microscopy/store-wells")
+def get_microscopy_store_wells(container: str = DEFAULT_CONTAINER) -> dict[str, Any]:
+    """The wells of this experiment's linked image store, for the picker in
+    Analyze's Image viewer. No store linked is not an error: the list is empty.
+    """
+    store = _first_image_store(_container_dir(container))
+    if not store:
+        return {"store": None, "wells": []}
+    try:
+        return {"store": store, "wells": _store_plate_wells(store)}
+    except HTTPException:
+        raise
+    except Exception as err:  # a flaky network must not break the viewer tab
+        return {"store": store, "wells": [], "error": str(err)}
+
+
 @app.post("/api/microscopy/crop")
 def post_microscopy_crop(body: MicroscopyCropRequest) -> dict[str, Any]:
     return export_microscopy_crop(
-        body.container, body.well_label, body.bbox, body.output_name, body.caption
+        body.container, body.well_label, body.bbox, body.output_name, body.caption,
+        body.colors, body.contrast_limits, body.timepoint,
     )
 
 

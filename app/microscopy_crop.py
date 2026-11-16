@@ -37,7 +37,11 @@ _SCALE_BAR_CHOICES_UM = (1, 2, 5, 10, 25, 50, 100, 200, 250, 500, 1000, 2000)
 # picking a coarser pyramid level first, rather than reading full resolution
 # and shrinking afterward; matches devstudio-board's own OUT_PX default.
 MAX_OUTPUT_PX = 1080
-
+# Floors for a small crop: below MIN_OUTPUT_PX the image is enlarged so its
+# scale bar and label stay readable, and no text is drawn smaller than
+# MIN_FONT_PX.
+MIN_OUTPUT_PX = 600
+MIN_FONT_PX = 14
 
 class CropError(ValueError):
     """A bad bbox, or an image_url that is not a single OME-NGFF image node
@@ -147,6 +151,12 @@ def render_fov_crop(
         scale_down = MAX_OUTPUT_PX / max(image.size)
         new_size = (round(image.width * scale_down), round(image.height * scale_down))
         image = image.resize(new_size, Image.LANCZOS)
+    # The reverse for a small crop: a region only ~100 px across would carry a
+    # scale bar and label too small to read, so it is enlarged first.
+    if max(image.size) < MIN_OUTPUT_PX:
+        scale_up = MIN_OUTPUT_PX / max(image.size)
+        new_size = (round(image.width * scale_up), round(image.height * scale_up))
+        image = image.resize(new_size, Image.BICUBIC)
     um_per_output_px = (crop_w * base_scale) / image.width
     bar_um = _draw_scale_bar(image, um_per_output_px)
     if label:
@@ -172,6 +182,9 @@ def render_fov_crop(
 
 
 def _font(height_px: int) -> ImageFont.ImageFont:
+    # A small crop makes a tiny font size, and FreeType rejects the tiniest
+    # ones outright ("division by zero" in getbbox), so there is a floor.
+    height_px = max(height_px, MIN_FONT_PX)
     try:
         return ImageFont.truetype("/System/Library/Fonts/Helvetica.ttc", height_px)
     except OSError:

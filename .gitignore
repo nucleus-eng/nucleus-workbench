@@ -12,6 +12,8 @@ WEBHOST-SCOPE.md
 GITHUB-CONNECT-SCOPE.md
 VIZARR-SCOPE.md
 PUBLIC-ROADMAP.md
+PORTABILITY-SCOPE.md
+DEPLOY-LEARNINGS.md
 
 # Contains real author emails and unpublished editorial review notes
 test-data/
@@ -31,6 +33,9 @@ _packs/
 # kept as a real figure). Same reasoning as _packs/: regenerated on demand,
 # never the record of anything.
 _drafts/
+# The one exception: the liposome demo example ships its pre-rendered
+# candidate figures as drafts, so the Analyze screen offers them to Keep.
+!examples/20261013-devstudio-liposomes-timeseries/_drafts/
 
 .DS_Store
 .venv-cdk/

@@ -217,6 +217,42 @@ export default {
     // while building fitToView above: screenCssPx = dataPx * 2**zoom, origin
     // at the canvas's own CSS-pixel center.
     teardown.getViewState = () => currentViewState;
+    // The colors and contrast limits showing in vizarr's own channel panel
+    // right now, including any the scientist dragged since the well opened,
+    // as {colors: ["00FF00", ...], contrast_limits: [[800, 4000], ...], timepoint}, in
+    // the store's own channel order. Vizarr keeps these in internal state it
+    // does not export, so this reads them back off its panel: each channel
+    // has a two-thumb slider (the thumbs' aria-valuenow are the limits) whose
+    // inline CSS color is the channel color. Null if no channel is found.
+    teardown.getChannelSettings = () => {
+      const colors = [];
+      const contrast_limits = [];
+      div.querySelectorAll('.MuiSlider-root').forEach((root) => {
+        const thumbs = root.querySelectorAll('[role="slider"]');
+        const rgb = /rgb\(\s*(\d+),\s*(\d+),\s*(\d+)\s*\)/.exec(root.style.color || '');
+        if (thumbs.length !== 2 || !rgb) return;
+        const lo = Number(thumbs[0].getAttribute('aria-valuenow'));
+        const hi = Number(thumbs[1].getAttribute('aria-valuenow'));
+        if (!Number.isFinite(lo) || !Number.isFinite(hi)) return;
+        colors.push(rgb.slice(1, 4).map((v) => Number(v).toString(16).padStart(2, '0')).join('').toUpperCase());
+        contrast_limits.push([Math.round(lo), Math.round(hi)]);
+      });
+      if (!colors.length) return null;
+      // The T slider's position, the timepoint the viewer is showing. Found
+      // through its "T: 3/8" label, since the panel has no other marker.
+      let timepoint = 0;
+      const tLabel = [...div.querySelectorAll('*')].find(
+        (e) => e.children.length === 0 && /^T:\s*\d+\s*\/\s*\d+$/.test(e.textContent.trim()),
+      );
+      for (let node = tLabel; node && node !== div; node = node.parentElement) {
+        const thumb = node.querySelector('[role="slider"]');
+        if (thumb) {
+          timepoint = Math.max(0, Math.round(Number(thumb.getAttribute('aria-valuenow')) || 0));
+          break;
+        }
+      }
+      return { colors, contrast_limits, timepoint };
+    };
     return teardown;
   },
 };

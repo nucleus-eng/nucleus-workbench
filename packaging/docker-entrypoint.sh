@@ -21,8 +21,10 @@ DATA_DIR="${NUCLEUS_BENCH_DATA_DIR:-/data}"
 mkdir -p "$DATA_DIR"
 
 if [ ! -d "$DATA_DIR/.venv-cdk" ] && [ -d /opt/venv-cdk-seed ]; then
-  echo "First boot on this volume: copying the CDK interpreter in (one-time, ~2GB)..."
-  cp -r /opt/venv-cdk-seed "$DATA_DIR/.venv-cdk"
+  # Link, not copy: a Railway free-plan volume is only 500 MB, and the
+  # seed is read-only at runtime anyway, so a 2 GB copy buys nothing.
+  echo "First boot on this volume: linking the CDK interpreter in..."
+  ln -s /opt/venv-cdk-seed "$DATA_DIR/.venv-cdk"
 fi
 
 exec uvicorn app.server:app --host 0.0.0.0 --port "${PORT:-8765}"

@@ -44,7 +44,7 @@
     }
   }
 
-  /* ---------- "Nucleus Graph" theme: ported from the palette in
+  /* ---------- "Nucleus Light" theme (data-theme="nucleus-graph"): ported from the palette in
      examples/nucleus-graph-style-guide.html (the nucleus-feed network
      graph's light-ground tokens). A fixed light palette, not a dark
      variant — selected in Settings, independent of system color scheme. ---------- */
@@ -225,6 +225,43 @@
     display: flex; align-items: center; gap: 10px; padding: 10px 16px; flex: none;
     border-bottom: 1px solid var(--border); background: var(--surface-alt);
   }
+.block-row-thumb { width: 56px; height: 36px; object-fit: contain; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); flex: none; }
+  .block-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #new-experiment-dialog { border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+    background: var(--surface); color: var(--ink); padding: 20px 22px; width: min(440px, 92vw); }
+  #new-experiment-dialog::backdrop { background: rgba(0,0,0,0.35); }
+  #new-experiment-dialog h2 { margin: 0 0 12px; font-size: 16px; }
+  #new-experiment-dialog input[type="text"] { width: 100%; box-sizing: border-box; }
+  .readout-choice { border: 1px solid var(--border); border-radius: var(--radius-sm); margin: 12px 0 8px; padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .readout-choice legend { font-size: 12px; color: var(--ink-muted); padding: 0 4px; }
+  .readout-choice label { font-size: 14px; display: flex; gap: 6px; align-items: baseline; }
+  .readout-choice .note { margin: 0; }
+  .new-experiment-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  #analyze-screen:not([data-readout="microscopy"]) #analyze-mode-toggle { display: none; }
+  #links-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .link-row { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 12.5px; }
+  .link-row .link-url { font-family: var(--font-mono); font-size: 11.5px; word-break: break-all; color: var(--ink-secondary); }
+  .link-tag { display: inline-block; font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; padding: 1px 6px; border-radius: 4px; margin-right: 6px; background: var(--surface-alt); }
+  .link-tag.unchanged { background: var(--success); color: #fff; }
+  .link-tag.changed, .link-tag.unreachable { background: var(--danger); color: #fff; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); max-width: min(560px, 92vw);
+    background: var(--ink); color: var(--surface); padding: 10px 16px; border-radius: var(--radius-md);
+    font-size: 13px; line-height: 1.45; box-shadow: 0 6px 24px rgba(0,0,0,0.25); z-index: 2000; display: none; }
+  #toast.show { display: block; }
+  #analyze-inputs { border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface);
+    padding: 10px 12px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+  #analyze-inputs .inputs-title { margin: 0; font-size: 11.5px; font-weight: 650; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--ink-muted); }
+  #analyze-inputs .inputs-item { display: flex; flex-direction: column; gap: 2px; }
+  #analyze-inputs .inputs-role { font-size: 10.5px; font-weight: 700; color: var(--ink-muted); text-transform: uppercase; }
+  #analyze-inputs .inputs-link { font-family: var(--font-mono); font-size: 11px; word-break: break-all; }
+  #analyze-inputs .inputs-meta { color: var(--ink-secondary); }
+  #analyze-inputs .inputs-warn { color: var(--danger); }
+  #measurement-details summary { cursor: pointer; font-size: 12.5px; color: var(--ink-muted); margin: 4px 0 8px; }
+  #home-intro { margin-bottom: 18px; }
+  #home-intro h1 { margin: 0 0 6px; font-size: 24px; }
+  #home-intro p { margin: 0 0 12px; color: var(--ink-muted); font-size: 14px; max-width: 60ch; }
+  .home-intro-actions { display: flex; gap: 8px; }
   #analyze-status, #write-status, #pack-status, #experiments-status {
     font-size: 12px; color: var(--ink-muted);
   }
@@ -285,6 +322,26 @@
     display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px;
   }
   .project-home-card-header h2 { margin: 0; }
+  .project-seq-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 0; border-bottom: 1px solid var(--border);
+  }
+  .project-seq-row:last-child { border-bottom: none; }
+  .project-seq-row { justify-content: flex-start; gap: 16px; }
+  .project-seq-row > .btn { margin-left: auto; flex: none; }
+  .project-seq-thumb {
+    flex: none; width: 168px; height: 168px; overflow: hidden; border-radius: var(--radius-sm);
+    background: var(--surface); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--ink-muted);
+  }
+  .project-seq-facts { font-size: 12px; margin: 2px 0; }
+  .project-seq-name { font-size: 13px; font-weight: 600; font-family: var(--font-mono); }
+  .project-seq-source { font-size: 11px; color: var(--ink-muted); word-break: break-all; }
+  #project-sequence-add-row { display: flex; gap: 8px; margin-top: 10px; }
+  #project-sequence-url {
+    flex: 1; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm); background: var(--surface); color: inherit;
+  }
   .project-home-exp-row {
     display: flex; align-items: center; justify-content: space-between; gap: 10px;
     padding: 10px 0; border-bottom: 1px solid var(--border);
@@ -450,10 +507,12 @@
     height: 5px; flex: none; cursor: row-resize; background: var(--border); margin: 10px 0;
   }
   .analyze-row-resizer:hover, .analyze-row-resizer.dragging { background: var(--border-strong); }
-  #analyze-code-pane { flex: 1; min-height: 60px; display: flex; flex-direction: column; gap: 8px; }
+  #analyze-main-platereader { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .analyze-history-card.selected { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+  #analyze-code-pane { flex: 1; min-height: 220px; display: flex; flex-direction: column; gap: 8px; }
   #analyze-code-empty { font-size: 13px; color: var(--ink-muted); }
   #analyze-code-editor {
-    flex: 1; min-height: 0; width: 100%; resize: none; font: 12px/1.5 var(--font-mono);
+    flex: 1; min-height: 180px; width: 100%; resize: none; font: 12px/1.5 var(--font-mono);
     padding: 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
     background: var(--surface); color: inherit;
   }
@@ -501,7 +560,7 @@
     font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
     color: var(--ink-muted);
   }
-  .record-row .record-value { font-family: var(--font-mono); font-size: 11.5px; word-break: break-word; }
+  .record-row .record-value { font-family: var(--font-mono); font-size: 11.5px; word-break: break-word; white-space: pre-wrap; }
   #analyze-caption-input {
     font-family: inherit; font-size: 12px; resize: vertical; min-height: 48px; padding: 5px 7px;
     border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface);
@@ -522,11 +581,7 @@
   #analyze-screen[data-mode="microscopy"] #analyze-main-platereader { display: none; }
 
   #analyze-side-microscopy { display: flex; flex-direction: column; gap: 16px; }
-  #analyze-well-add { display: flex; flex-direction: column; gap: 6px; }
-  #analyze-well-add input {
-    font: inherit; font-size: 12px; padding: 5px 7px; border: 1px solid var(--border-strong);
-    border-radius: var(--radius-sm); background: var(--surface); color: inherit;
-  }
+  #analyze-well-picker { width: 100%; font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); color: inherit; }
   #analyze-well-list { display: flex; flex-direction: column; gap: 4px; }
   .analyze-well-row {
     display: flex; align-items: center; gap: 2px; border-radius: var(--radius-sm);
@@ -724,8 +779,9 @@
   <script>
     try {
       var savedTheme = localStorage.getItem("nucleus-bench-theme");
-      if (savedTheme === "nucleus-graph") document.documentElement.setAttribute("data-theme", savedTheme);
-    } catch (err) {}
+      // Nucleus Light is the default; only an explicit "default" pick opts out.
+      if (savedTheme !== "default") document.documentElement.setAttribute("data-theme", "nucleus-graph");
+    } catch (err) { document.documentElement.setAttribute("data-theme", "nucleus-graph"); }
   </script>
 </head>
 <body>
@@ -735,7 +791,7 @@
       <select id="experiment-picker">
         <option value="">Open experiment…</option>
       </select>
-      <button id="browse-experiments-btn" class="btn">Browse all</button>
+      <button id="browse-experiments-btn" class="btn">Home</button>
       <button id="new-experiment-btn" class="btn btn-primary">New experiment</button>
     </div>
     <div class="toolbar-divider"></div>
@@ -775,9 +831,9 @@
             <button id="attach-measurement-btn" class="btn">Attach measurement</button>
           </div>
           <div class="toolbar-group">
-            <button id="upload-workbook-btn" class="btn">Upload build workbook</button>
+            <button id="upload-workbook-btn" class="btn" title="Keeps your own multi-sheet Excel build file for reference. Analysis uses the platemap CSV, not this.">Attach build notes (.xlsx)</button>
             <input id="upload-workbook-input" type="file" accept=".xlsx" style="display:none" />
-            <span class="note" style="margin:0;">or drag an .xlsx in</span>
+            <span class="note" style="margin:0;">or drag an .xlsx in. Kept for reference only.</span>
           </div>
         </div>
         <div class="filter-group" id="design-view-toggle">
@@ -828,18 +884,19 @@
       <div id="analyze-toolbar">
         <span id="analyze-status"></span>
         <div class="filter-group" id="analyze-mode-toggle">
-          <button id="analyze-mode-platereader-btn" class="filter-pill active" type="button">Plate reader</button>
-          <button id="analyze-mode-microscopy-btn" class="filter-pill" type="button">Microscopy</button>
+          <button id="analyze-mode-platereader-btn" class="filter-pill active" type="button">Figures</button>
+          <button id="analyze-mode-microscopy-btn" class="filter-pill" type="button">Image viewer</button>
         </div>
       </div>
       <div id="analyze-body">
         <div id="analyze-side">
+          <div id="analyze-inputs"></div>
           <div id="analyze-side-platereader">
             <div id="analyze-record">
               <p id="analyze-record-empty">No draft yet. Ask the assistant for a plot.</p>
             </div>
             <div class="analyze-side-section">
-              <p class="analyze-kept-title">Earlier drafts, this session</p>
+              <p class="analyze-kept-title">Drafts, this session</p>
               <div id="analyze-history-grid"></div>
               <p class="note" id="analyze-history-empty" style="margin-top:8px;">Nothing earlier yet.</p>
             </div>
@@ -852,18 +909,10 @@
           <div id="analyze-side-microscopy">
             <div class="analyze-side-section">
               <p class="analyze-kept-title">Wells</p>
-              <form id="analyze-well-add">
-                <input id="analyze-well-label-input" type="text" placeholder="Label, e.g. D4" autocomplete="off" />
-                <input id="analyze-well-source-input" type="text" placeholder="Store URL" autocomplete="off" />
-                <input id="analyze-well-colors-input" type="text"
-                       placeholder="Colors, optional: 00FF00,FF0000" autocomplete="off" />
-                <input id="analyze-well-contrast-input" type="text"
-                       placeholder="Contrast, optional: 800-4000,1000-7000" autocomplete="off" />
-                <p class="note" style="margin:2px 0 0;">A store's own default contrast is usually the
-                  detector's full range, close to black for real signal. One color and one
-                  min-max pair per channel, in the store's own channel order, fixes that.</p>
-                <button id="analyze-well-add-btn" class="btn btn-sm" type="submit">Add well</button>
-              </form>
+              <select id="analyze-well-picker" aria-label="Add a well from the image store">
+                <option value="">Add a well from the store…</option>
+              </select>
+              <p class="note" id="analyze-well-picker-note" style="margin:6px 0 0;"></p>
             </div>
             <div class="analyze-side-section">
               <div id="analyze-well-list"></div>
@@ -1010,6 +1059,15 @@
           </div>
         </div>
         <div id="experiments-main">
+          <div id="home-intro">
+            <h1>Nucleus Bench</h1>
+            <p>Open an experiment from the list below, or start a new one. Group experiments into
+              projects from the sidebar.</p>
+            <div class="home-intro-actions">
+              <button id="home-new-experiment-btn" class="btn btn-primary" type="button">New experiment</button>
+              <button id="home-new-project-btn" class="btn" type="button">New project</button>
+            </div>
+          </div>
           <div class="experiments-controls">
             <input id="experiments-search" class="experiments-search" type="text"
                    placeholder="Search by ID, title, project, or container…" autocomplete="off" />
@@ -1060,6 +1118,22 @@
         </div>
         <div class="project-home-card">
           <div class="project-home-card-header">
+            <h2>Sequences</h2>
+          </div>
+          <p class="note" style="margin:0 0 10px;">Plasmid and part sequences for this project. In an
+            experiment's Write tab, each one can be inserted as an interactive map.</p>
+          <div id="project-sequences-list"></div>
+          <div id="project-sequence-add-row">
+            <input id="project-sequence-url" type="text" autocomplete="off"
+                   placeholder="Paste a link to a GenBank or FASTA file, such as a GitHub file link" />
+            <button id="project-sequence-add-btn" class="btn btn-sm" type="button">Add</button>
+            <button id="project-sequence-upload-btn" class="btn btn-sm" type="button">Upload file…</button>
+            <input id="project-sequence-file" type="file" accept=".gb,.gbk,.genbank,.fasta,.fa,.fna" style="display:none;" />
+          </div>
+          <p class="note" id="project-sequence-status" style="margin:8px 0 0;"></p>
+        </div>
+        <div class="project-home-card">
+          <div class="project-home-card-header">
             <h2>Project notes</h2>
             <button id="project-notes-edit-btn" class="btn btn-sm" type="button">Edit note</button>
           </div>
@@ -1086,8 +1160,10 @@
     </div>
     <div id="pack-screen" class="screen">
       <div id="pack-toolbar">
-        <button id="pack-run-btn" class="btn btn-primary" disabled>Pack</button>
-        <button id="push-run-btn" class="btn btn-dark" disabled>Push</button>
+        <button id="pack-run-btn" class="btn btn-primary" disabled
+                title="Pack: saves a numbered, frozen copy of this experiment (the annotation, platemap, data links, and the figures the annotation uses) inside the experiment folder. Nothing leaves your computer yet.">Pack</button>
+        <button id="push-run-btn" class="btn btn-dark" disabled
+                title="Push: sends the latest packed snapshot to your GitHub repository. Pack first. GitHub settings are in Settings.">Push</button>
         <span id="pack-status"></span>
       </div>
       <div id="pack-body">
@@ -1095,6 +1171,11 @@
           <p class="pack-section-title">Completeness</p>
           <div id="completeness-list"></div>
           <div id="notes-list"></div>
+          <p class="pack-section-title" style="margin-top:18px;">Data links</p>
+          <p class="note" style="margin:0 0 8px;">Checks that each attached link still exists and still
+            holds the same data. Nothing is downloaded for a large file.</p>
+          <button id="check-links-btn" class="btn btn-sm" type="button">Check links</button>
+          <div id="links-list"></div>
         </div>
         <div>
           <p class="pack-section-title">Container contents</p>
@@ -1109,36 +1190,28 @@
   </div>
   <div id="measurement-overlay">
     <div id="measurement-panel">
-      <h2>Attach measurement</h2>
-      <p class="note" style="margin:0;">Pulled forward from Build &amp; measure: reference one raw
-        measurement file, by URL or by a real local path. Never copied into the container.</p>
-      <div class="source-kind-row">
-        <label><input type="radio" name="measurement-source-kind" value="url" checked /> URL</label>
-        <label><input type="radio" name="measurement-source-kind" value="path" /> Local file</label>
+      <h2>Add data</h2>
+      <p class="note" style="margin:0;">Paste a link or a file path, or click Browse. It is referenced,
+        never copied into the experiment.</p>
+      <div id="measurement-path-row">
+        <input id="measurement-source-value" type="text" placeholder="Paste a link or a file path" autocomplete="off" />
+        <button id="measurement-browse-btn" class="btn btn-sm" type="button">Browse…</button>
       </div>
-      <div class="field-row">
-        <label>URL or path</label>
-        <div id="measurement-path-row">
-          <input id="measurement-source-value" type="text" placeholder="https://… or a local path" />
-          <button id="measurement-browse-btn" class="btn btn-sm" type="button">Browse…</button>
+      <p id="measurement-detected" class="note" style="margin:0;"></p>
+      <details id="measurement-details">
+        <summary>Optional details</summary>
+        <div class="field-row">
+          <label>Instrument</label>
+          <input id="measurement-instrument" type="text" placeholder="e.g. synergy2, if you know it" />
         </div>
-      </div>
-      <div class="field-row">
-        <label>Instrument</label>
-        <input id="measurement-instrument" type="text" placeholder="e.g. synergy2" />
-      </div>
-      <div class="field-row">
-        <label>Instrument class</label>
-        <select id="measurement-instrument-class">
-          <option value="platereader">Plate reader</option>
-          <option value="microscope">Microscope</option>
-        </select>
-      </div>
-      <div class="field-row">
-        <label>Read type (optional)</label>
-        <input id="measurement-read-type" type="text" placeholder="e.g. kinetic-gfp-timecourse" />
-      </div>
-      <button id="measurement-attach-btn" class="btn btn-primary">Attach</button>
+        <div class="field-row">
+          <label>Read type</label>
+          <input id="measurement-read-type" type="text" placeholder="e.g. kinetic-gfp-timecourse" />
+        </div>
+      </details>
+      <input id="measurement-instrument-class" type="hidden" value="platereader" />
+      <div id="measurement-source-kind-row" style="display:none;"></div>
+      <button id="measurement-attach-btn" class="btn btn-primary">Add</button>
       <div id="measurement-status"></div>
       <button id="measurement-cancel-btn" class="btn btn-quiet" type="button">Cancel</button>
     </div>
@@ -1150,8 +1223,8 @@
       <div class="field-row">
         <label>Theme</label>
         <select id="settings-theme-select">
-          <option value="default">Default</option>
-          <option value="nucleus-graph">Nucleus Graph</option>
+          <option value="nucleus-graph">Nucleus Light</option>
+          <option value="default">Classic</option>
         </select>
       </div>
       <hr style="width:100%; border:none; border-top:1px solid var(--border); margin:4px 0;" />
@@ -1206,6 +1279,28 @@
       <button id="feedback-close-btn" class="btn btn-quiet" type="button">Close</button>
     </div>
   </div>
+  <div id="toast" role="status"></div>
+  <dialog id="new-experiment-dialog">
+    <form method="dialog" id="new-experiment-form">
+      <h2>New experiment</h2>
+      <div class="field-row">
+        <label for="new-experiment-title">Title</label>
+        <input id="new-experiment-title" type="text" autocomplete="off" required />
+      </div>
+      <fieldset class="readout-choice">
+        <legend>What kind of data will it produce?</legend>
+        <label><input type="radio" name="new-experiment-readout" value="platereader" checked />
+          Plate reader <span class="note">kinetic or endpoint reads, per well</span></label>
+        <label><input type="radio" name="new-experiment-readout" value="microscopy" />
+          Microscopy <span class="note">images and per-object measurements</span></label>
+      </fieldset>
+      <p class="note">This is fixed when the experiment is created, and sets which Analyze tools it shows.</p>
+      <div class="new-experiment-actions">
+        <button id="new-experiment-cancel" class="btn" type="button">Cancel</button>
+        <button class="btn btn-primary" type="submit">Create</button>
+      </div>
+    </form>
+  </dialog>
   <script type="module" src="./host.js"></script>
 </body>
 </html>

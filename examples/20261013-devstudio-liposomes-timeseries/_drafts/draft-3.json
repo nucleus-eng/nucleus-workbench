@@ -1,0 +1,18 @@
+{
+  "output_name": "gfp-quantile-ribbon",
+  "caption": "GFP expression over time in each well, shown as the median, the middle half (IQR), the middle 80 percent and the 99th percentile of liposomes. Log scale. Made with nucleus-cdk plot_quantile_ribbon from a 7 percent sample of the full table.",
+  "conditions_shown": [
+    "SY (D5)",
+    "NPR (D6)",
+    "AE (D7)",
+    "BP (D8)",
+    "RM (D9)",
+    "LG (E5)",
+    "MB 1 (E6)",
+    "MB 2 (E7)",
+    "MC 1 (E8)",
+    "MC 2 (E9)",
+    "CC (E10)"
+  ],
+  "cdk_version": "0.6.2"
+}

@@ -2,5 +2,19 @@
   {
     "name": "project-1",
     "color": "#2563eb"
+  },
+  {
+    "name": "Demo project",
+    "color": "#b45309",
+    "goal": "",
+    "conclusions": [],
+    "sequences": [
+      {
+        "id": "popen-degfp",
+        "name": "pOpen-deGFP",
+        "filename": "pOpen-deGFP.gbk",
+        "source": "https://github.com/nucleus-eng/DNA/blob/main/reporters/pOpen-deGFP.gbk"
+      }
+    ]
   }
 ]
