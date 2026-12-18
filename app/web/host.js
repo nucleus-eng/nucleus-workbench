@@ -1438,6 +1438,26 @@ async function main() {
       row.appendChild(v);
       analyzeRecord.appendChild(row);
     }
+    if (currentDraft.py) {
+      // The script that made this figure, so the record points at the exact
+      // code and not just the data it read.
+      const codeRow = document.createElement("div");
+      codeRow.className = "record-row";
+      const codeLabel = document.createElement("label");
+      codeLabel.textContent = "Code";
+      const codeValue = document.createElement("div");
+      codeValue.className = "record-value";
+      const codeLink = document.createElement("a");
+      codeLink.href = containerUrl(currentDraft.py);
+      codeLink.target = "_blank";
+      codeLink.rel = "noopener";
+      codeLink.textContent = currentDraft.py;
+      codeLink.title = "Open the script that generated this figure";
+      codeValue.appendChild(codeLink);
+      codeRow.appendChild(codeLabel);
+      codeRow.appendChild(codeValue);
+      analyzeRecord.appendChild(codeRow);
+    }
     const captionRow = document.createElement("div");
     captionRow.className = "record-row";
     const captionLabel = document.createElement("label");
