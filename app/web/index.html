@@ -117,8 +117,13 @@
   .chat-msg.error { color: var(--danger); font-size: 12px; }
   .chat-form { display: flex; gap: 6px; }
   .chat-input {
-    flex: 1; font: inherit; font-size: 13px; padding: 7px 9px; border: 1px solid var(--border-strong);
-    border-radius: var(--radius-sm); background: var(--surface); color: inherit;
+    /* min-width: 0 overrides a text input's own default content-based
+       minimum, which flex: 1 alone does not: without it, a narrow chat
+       pane cannot shrink the input enough and the Send button overflows
+       the pane instead, confirmed live at Design's own narrower default. */
+    flex: 1; min-width: 0; font: inherit; font-size: 13px; padding: 7px 9px;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    background: var(--surface); color: inherit;
   }
   .chat-send { font-size: 13px; padding: 7px 14px; }
 
