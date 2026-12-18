@@ -101,8 +101,12 @@
   .note code { font-family: var(--font-mono); font-size: 11px; }
 
   /* ---------- Design screen: chat pane ---------- */
+  /* Narrower than Analyze's own chat pane by default: review-only and
+     mostly empty until a scientist asks about a finding, so it starts as a
+     thin strip and widens on drag, the same resizer every other column
+     already uses, rather than taking fixed, usually-unused width upfront. */
   #chat-pane {
-    width: 300px; flex: none; border-right: 1px solid var(--border); padding: 16px;
+    width: 230px; flex: none; border-right: 1px solid var(--border); padding: 16px;
     display: flex; flex-direction: column; gap: 8px; min-height: 0; background: var(--surface-alt);
   }
   #chat-log { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
@@ -501,7 +505,11 @@
     border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center;
     background: var(--surface-alt); overflow: auto; padding: 12px;
   }
-  #analyze-figure-pane img { max-width: 100%; max-height: 100%; }
+  /* Fills the pane and scales up to it, not just down from it: a
+     matplotlib SVG carries its own fixed intrinsic size, so without this a
+     small source figure sits at that size inside a much bigger pane
+     instead of filling it. */
+  #analyze-figure-pane img { width: 100%; height: 100%; object-fit: contain; }
   #analyze-draft-empty { font-size: 13px; color: var(--ink-muted); text-align: center; }
   .analyze-row-resizer, #analyze-resize-row {
     height: 5px; flex: none; cursor: row-resize; background: var(--border); margin: 10px 0;
