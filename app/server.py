@@ -2793,11 +2793,15 @@ def export_microscopy_crop(
 
 def get_analyze_template(container: str) -> dict[str, Any]:
     """A starting point for "New analysis": a scientist should not have to
-    already know nucleus-cdk's own API, or this container's own real file
-    paths, just to open a blank editor. This writes a real, runnable script
-    for this one container specifically -- its own absolute path, and its
-    own first attached measurement file -- rather than a generic snippet
-    the scientist would have to adapt by hand before it even runs once.
+    already know nucleus-cdk's own API, or this container's own first
+    attached measurement file, just to open a blank editor. This writes a
+    real, runnable script for this one container specifically -- rather
+    than a generic snippet the scientist would have to adapt by hand before
+    it even runs once. ROOT is derived from the script's own location
+    (figures/<name>.py, one level below the container), not written in as
+    this machine's absolute path: the script stays runnable, unchanged,
+    on any machine that has the container, which matters once it is
+    committed and shared.
     """
     container_dir = _container_dir(container)
     measurements_dir = container_dir / "measurements"
@@ -2817,7 +2821,7 @@ from pathlib import Path
 import yaml
 from cdk.instruments import platereader as pr
 
-ROOT = Path({str(container_dir)!r})
+ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "_drafts" / "draft.svg"
 
 ref = yaml.safe_load((ROOT / "measurements" / {ref_files[0].name!r}).read_text())
