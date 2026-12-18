@@ -1,7 +1,7 @@
 {
   "manifest_version": "v0-draft",
   "id": "51f21a5d-461c-4244-b6b6-b1286d5a604f",
-  "version": 1,
+  "version": 2,
   "title": "Devstudio liposome workshop: cell-free expression time series",
   "build_date": "2026-10-13",
   "mode": "record",
@@ -16,13 +16,17 @@
     "measurements": [
       "measurements/cephla-liposomes-timeseries.ref"
     ],
-    "figures": []
+    "figures": [
+      "figures/image-1.py",
+      "figures/image-1.png",
+      "figures/image-1.json"
+    ]
   },
   "status": {
     "platemap_recorded": true,
     "measurements_linked": true,
-    "figures_generated": false,
-    "annotation_written": false
+    "figures_generated": true,
+    "annotation_written": true
   },
   "open_items": [],
   "resolved_items": [],

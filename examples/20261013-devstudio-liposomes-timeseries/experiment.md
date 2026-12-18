@@ -20,3 +20,8 @@ The image viewer in Analyze shows wells D5 and E6 from the image store.
 ## Observations
 
 Add your observations here, after you choose the figures to present.
+
+
+:::{seqviz} sequences/pT7-tetO-PLA1-linear.gb
+:height: 400px
+:::

@@ -14,6 +14,12 @@
         "name": "pOpen-deGFP",
         "filename": "pOpen-deGFP.gbk",
         "source": "https://github.com/nucleus-eng/DNA/blob/main/reporters/pOpen-deGFP.gbk"
+      },
+      {
+        "id": "pt7-teto-pla1-linear",
+        "name": "pT7-tetO-PLA1-linear",
+        "filename": "pT7-tetO-PLA1-linear.gb",
+        "source": "https://github.com/nucleus-eng/DNA/blob/main/effectors/detector-tetr-atc/pT7-tetO-PLA1-linear.gb"
       }
     ]
   }
