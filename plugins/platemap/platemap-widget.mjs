@@ -280,7 +280,7 @@ function render({ model, el }) {
       --pm-selection: #2563eb;
     }
     @media (prefers-color-scheme: dark) {
-      :root:not([data-theme="light"]) .pm-root {
+      :root:not([data-theme="nucleus-graph"]) .pm-root {
         --pm-surface: #1a1a19;
         --pm-ink: #ffffff;
         --pm-ink-secondary: #c3c2b7;
