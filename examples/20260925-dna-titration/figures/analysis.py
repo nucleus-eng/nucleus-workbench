@@ -4,7 +4,7 @@ from pathlib import Path
 import yaml
 from cdk.instruments import platereader as pr
 
-ROOT = Path('/Users/antonmolina/Documents/code/nucleus-workbench/examples/20260925-dna-titration')
+ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "figures" / "analysis.svg"
 
 ref = yaml.safe_load((ROOT / "measurements" / 'plate-reader-01.ref').read_text())
