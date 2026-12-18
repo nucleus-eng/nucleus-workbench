@@ -43,6 +43,15 @@ RUN pip install --no-cache-dir -r /tmp/requirements-docker.txt
 RUN python3 -m venv /opt/venv-cdk-seed \
     && /opt/venv-cdk-seed/bin/pip install --no-cache-dir "nucleus-cdk==0.6.2"
 
+# Node 20 and the `myst` CLI, for the Write tab's preview build. server.py
+# finds `myst` on PATH. Node comes from the official image, mystmd is pinned
+# to the same version as packaging/build_node_bundle.py.
+COPY --from=node:20-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:20-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && npm install -g mystmd@1.10.1 \
+    && myst --version
+
 # The app's own code and vendored assets. .dockerignore keeps .venv-app/,
 # .venv-cdk/ (the real dev one), test-data/, and other dev-only content out
 # of this layer.
