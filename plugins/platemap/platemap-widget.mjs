@@ -73,16 +73,33 @@ function buildGrid96(svg, wells, { showTooltip, hideTooltip, isSelected, isFindi
   const gridW = padLeft + COLS_96.length * cell + 12;
   const gridH = padTop + ROWS_96.length * cell + 12;
   const legendH = presentTypes.length ? 40 : 0;
+  // Drawn first, in its own band above the grid, so a scientist reads the
+  // legend before scrolling down to the wells it explains, not after.
+  const gridTop = legendH;
 
   svg.setAttribute('viewBox', `0 0 ${gridW} ${gridH + legendH}`);
 
+  if (presentTypes.length) {
+    const ly = 20;
+    let lx = padLeft;
+    for (const type of presentTypes) {
+      const sw = svgEl('circle', { cx: lx + 6, cy: ly, r: 6 });
+      sw.style.setProperty('fill', `var(${TYPE_COLOR_VAR[type]})`);
+      svg.appendChild(sw);
+      const label = svgEl('text', { x: lx + 16, y: ly + 4, class: 'pm-legend-label' });
+      label.textContent = `${TYPE_CODE[type]} ${type}`;
+      svg.appendChild(label);
+      lx += 28 + label.textContent.length * 5.5;
+    }
+  }
+
   COLS_96.forEach((c, i) => {
-    const t = svgEl('text', { x: padLeft + i * cell + cell / 2, y: padTop - 12, 'text-anchor': 'middle', class: 'pm-header-text' });
+    const t = svgEl('text', { x: padLeft + i * cell + cell / 2, y: gridTop + padTop - 12, 'text-anchor': 'middle', class: 'pm-header-text' });
     t.textContent = String(c);
     svg.appendChild(t);
   });
   ROWS_96.forEach((r, i) => {
-    const t = svgEl('text', { x: padLeft - 16, y: padTop + i * cell + cell / 2 + 4, 'text-anchor': 'middle', class: 'pm-header-text' });
+    const t = svgEl('text', { x: padLeft - 16, y: gridTop + padTop + i * cell + cell / 2 + 4, 'text-anchor': 'middle', class: 'pm-header-text' });
     t.textContent = r;
     svg.appendChild(t);
   });
@@ -91,7 +108,7 @@ function buildGrid96(svg, wells, { showTooltip, hideTooltip, isSelected, isFindi
     COLS_96.forEach((c, ci) => {
       const well = byWell.get(`${r}${c}`);
       const cx = padLeft + ci * cell + cell / 2;
-      const cy = padTop + ri * cell + cell / 2;
+      const cy = gridTop + padTop + ri * cell + cell / 2;
       const radius = cell * 0.36;
       const type = well ? canonicalType(well.type) : null;
       const classes = [well ? 'pm-well' : 'pm-well-empty'];
@@ -113,20 +130,6 @@ function buildGrid96(svg, wells, { showTooltip, hideTooltip, isSelected, isFindi
       svg.appendChild(g);
     });
   });
-
-  if (presentTypes.length) {
-    const ly = gridH + 20;
-    let lx = padLeft;
-    for (const type of presentTypes) {
-      const sw = svgEl('circle', { cx: lx + 6, cy: ly, r: 6 });
-      sw.style.setProperty('fill', `var(${TYPE_COLOR_VAR[type]})`);
-      svg.appendChild(sw);
-      const label = svgEl('text', { x: lx + 16, y: ly + 4, class: 'pm-legend-label' });
-      label.textContent = `${TYPE_CODE[type]} ${type}`;
-      svg.appendChild(label);
-      lx += 28 + label.textContent.length * 5.5;
-    }
-  }
 }
 
 function buildGrid384(svg, wells, { showTooltip, hideTooltip, isSelected, isFinding, onWellClick }) {
@@ -139,6 +142,9 @@ function buildGrid384(svg, wells, { showTooltip, hideTooltip, isSelected, isFind
   const gridW = padLeft + COLS_384.length * cell + 10;
   const gridH = padTop + ROWS_384.length * cell + 10;
   const legendH = presentTypes.length ? 36 : 0;
+  // Drawn first, in its own band above the grid, so a scientist reads the
+  // legend before scrolling down to the wells it explains, not after.
+  const gridTop = legendH;
 
   svg.setAttribute('viewBox', `0 0 ${gridW} ${gridH + legendH}`);
 
@@ -155,14 +161,31 @@ function buildGrid384(svg, wells, { showTooltip, hideTooltip, isSelected, isFind
   }
   svg.appendChild(defs);
 
+  if (presentTypes.length) {
+    const ly = 18;
+    let lx = padLeft;
+    for (const type of presentTypes) {
+      const sw = svgEl('circle', { cx: lx + 6, cy: ly, r: 7 });
+      sw.style.setProperty('fill', `var(${TYPE_COLOR_VAR[type]})`);
+      svg.appendChild(sw);
+      if (TYPE_PATTERN[type]) {
+        svg.appendChild(svgEl('circle', { cx: lx + 6, cy: ly, r: 7, fill: `url(#${patternId(type)})` }));
+      }
+      const label = svgEl('text', { x: lx + 17, y: ly + 4, class: 'pm-legend-label' });
+      label.textContent = type;
+      svg.appendChild(label);
+      lx += 28 + label.textContent.length * 5.5;
+    }
+  }
+
   COLS_384.forEach((c, i) => {
     if (c % 2 !== 1) return; // every other number, else it is unreadable at this density
-    const t = svgEl('text', { x: padLeft + i * cell + cell / 2, y: padTop - 8, 'text-anchor': 'middle', class: 'pm-header-text pm-header-text-dense' });
+    const t = svgEl('text', { x: padLeft + i * cell + cell / 2, y: gridTop + padTop - 8, 'text-anchor': 'middle', class: 'pm-header-text pm-header-text-dense' });
     t.textContent = String(c);
     svg.appendChild(t);
   });
   ROWS_384.forEach((r, i) => {
-    const t = svgEl('text', { x: padLeft - 10, y: padTop + i * cell + cell / 2 + 3, 'text-anchor': 'middle', class: 'pm-header-text pm-header-text-dense' });
+    const t = svgEl('text', { x: padLeft - 10, y: gridTop + padTop + i * cell + cell / 2 + 3, 'text-anchor': 'middle', class: 'pm-header-text pm-header-text-dense' });
     t.textContent = r;
     svg.appendChild(t);
   });
@@ -171,7 +194,7 @@ function buildGrid384(svg, wells, { showTooltip, hideTooltip, isSelected, isFind
     COLS_384.forEach((c, ci) => {
       const well = byWell.get(`${r}${c}`);
       const cx = padLeft + ci * cell + cell / 2;
-      const cy = padTop + ri * cell + cell / 2;
+      const cy = gridTop + padTop + ri * cell + cell / 2;
       const radius = cell * 0.4;
       const type = well ? canonicalType(well.type) : null;
       const classes = [well ? 'pm-well' : 'pm-well-empty'];
@@ -193,23 +216,6 @@ function buildGrid384(svg, wells, { showTooltip, hideTooltip, isSelected, isFind
       svg.appendChild(g);
     });
   });
-
-  if (presentTypes.length) {
-    const ly = gridH + 18;
-    let lx = padLeft;
-    for (const type of presentTypes) {
-      const sw = svgEl('circle', { cx: lx + 6, cy: ly, r: 7 });
-      sw.style.setProperty('fill', `var(${TYPE_COLOR_VAR[type]})`);
-      svg.appendChild(sw);
-      if (TYPE_PATTERN[type]) {
-        svg.appendChild(svgEl('circle', { cx: lx + 6, cy: ly, r: 7, fill: `url(#${patternId(type)})` }));
-      }
-      const label = svgEl('text', { x: lx + 17, y: ly + 4, class: 'pm-legend-label' });
-      label.textContent = type;
-      svg.appendChild(label);
-      lx += 28 + label.textContent.length * 5.5;
-    }
-  }
 }
 
 function render({ model, el }) {
