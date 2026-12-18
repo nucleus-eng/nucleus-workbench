@@ -100,6 +100,20 @@
   .note { font-size: 12px; line-height: 1.5; color: var(--ink-muted); margin: 0 0 8px; }
   .note code { font-family: var(--font-mono); font-size: 11px; }
 
+  /* ---------- Inline help: a small "?" icon carrying the same text as a
+     native tooltip, in place of a paragraph of description sitting in the
+     main view next to the controls it explains. Reuses the title
+     attribute, the same mechanism a few buttons already used (Attach build
+     notes, Pack, Push). ---------- */
+  .help-heading { display: flex; align-items: center; gap: 6px; }
+  .info-icon {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 15px; height: 15px; border-radius: 50%; font-size: 10px; font-weight: 700;
+    color: var(--ink-muted); border: 1px solid var(--border-strong); cursor: help;
+    flex: none; line-height: 1; background: var(--surface); user-select: none;
+  }
+  .info-icon:hover, .info-icon:focus-visible { color: var(--ink); border-color: var(--ink-muted); }
+
   /* ---------- Design screen: chat pane ---------- */
   /* Narrower than Analyze's own chat pane by default: review-only and
      mostly empty until a scientist asks about a finding, so it starts as a
@@ -786,6 +800,29 @@
   #feedback-status { font-size: 12px; color: var(--ink-secondary); min-height: 1.4em; }
   #feedback-status.error { color: var(--danger); }
   #feedback-status.success { color: var(--success); }
+
+  /* ---------- First-run tour: shown once (nucleus-bench-onboarded in
+     localStorage), reachable again any time from the global toolbar. ---------- */
+  #onboarding-overlay {
+    position: fixed; inset: 0; background: rgba(10, 10, 9, 0.45); z-index: 30;
+    display: none; align-items: center; justify-content: center;
+  }
+  #onboarding-overlay.open { display: flex; }
+  #onboarding-panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    padding: 26px; width: 440px; box-shadow: var(--shadow-md);
+    display: flex; flex-direction: column; gap: 14px;
+  }
+  #onboarding-panel h2 {
+    font-size: 16px; font-weight: 650; text-transform: none; letter-spacing: normal;
+    margin: 0; color: var(--ink);
+  }
+  #onboarding-body { font-size: 13.5px; line-height: 1.6; color: var(--ink-secondary); min-height: 90px; }
+  #onboarding-dots { display: flex; gap: 6px; justify-content: center; }
+  .onboarding-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); }
+  .onboarding-dot.active { background: var(--accent); }
+  #onboarding-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  #onboarding-actions-next { display: flex; gap: 8px; }
 </style>
   <!-- Applied before the stylesheet renders anything, so a saved theme
        shows immediately instead of flashing the default palette first. -->
@@ -815,17 +852,15 @@
       <button id="nav-pack-btn" class="btn" data-screen="pack">Pack &amp; push</button>
     </div>
     <span class="container-label" id="container-label"></span>
+    <button id="tour-btn" class="btn" type="button">Take a tour</button>
     <button id="feedback-btn" class="btn" type="button">Feedback</button>
     <button id="settings-btn" class="btn" type="button">Settings</button>
   </div>
   <div id="screens">
     <div id="design-screen" class="screen active">
       <div id="chat-pane">
-        <h1 style="font-size:13px;margin:0 0 4px;">Design assistant</h1>
-        <p class="note" style="margin:0 0 4px;">Review only: explains
-          <code>check-platemap.py</code> findings and checks the platemap against
-          <code>composition.csv</code> and the DNA parts in <code>provenance.yaml</code>. It does
-          not author a layout from scratch.</p>
+        <h1 class="help-heading" style="font-size:13px;margin:0 0 4px;">Design assistant
+          <span class="info-icon" tabindex="0" title="Review only: explains check-platemap.py findings and checks the platemap against composition.csv and the DNA parts in provenance.yaml. It does not author a layout from scratch.">?</span></h1>
         <div id="chat-log"></div>
         <div id="chat-credential-banner" class="chat-credential-banner"></div>
         <form id="chat-form" class="chat-form">
@@ -854,26 +889,20 @@
           <button id="workbook-view-btn" class="filter-pill" type="button">Build workbook</button>
         </div>
         <div id="plate-view">
-          <h1 id="experiment-title">Loading…</h1>
-          <p class="note">Click a well to select it, shift-click to extend the selection. "Apply to
-            selection" writes real changes to <code>build/platemap.csv</code> and
-            <code>build/provenance.yaml</code>, then runs the real <code>check-platemap.py</code>.
-            "New experiment" mints a UUID and writes a fresh container under
-            <code>experiments/</code> — it opens as a blank plate, since placing a well on an empty
-            plate is not this app's job, per the 2026-10-17 re-scope.</p>
+          <div class="help-heading">
+            <h1 id="experiment-title" style="margin:0;">Loading…</h1>
+            <span class="info-icon" tabindex="0" title='Click a well to select it, shift-click to extend the selection. "Apply to selection" writes real changes to build/platemap.csv and build/provenance.yaml, then runs the real check-platemap.py. "New experiment" opens a blank plate, since placing a well on an empty plate is not this app&#39;s job.'>?</span>
+          </div>
           <div id="plate-root"></div>
           <div id="plate-drop-hint">Drop a platemap CSV to upload</div>
         </div>
         <div id="workbook-view" style="display:none;">
-          <p class="note">The scientist's own build file, uploaded as-is. A cell can be edited here,
-            but this does not write back to the original <code>.xlsx</code> file. If a sheet is
-            already one row per well, "Use this sheet as the platemap" runs it through the same
-            check as "Upload platemap" above.</p>
+          <h2 class="help-heading" style="margin:0 0 10px;">Build workbook
+            <span class="info-icon" tabindex="0" title='The scientist&#39;s own build file, uploaded as-is. A cell can be edited here, but this does not write back to the original .xlsx file. If a sheet is already one row per well, "Use this sheet as the platemap" runs it through the same check as "Upload platemap" above.'>?</span></h2>
           <div class="workbook-actions">
-            <button id="promote-sheet-btn" class="btn btn-dark" type="button">Use this sheet as the platemap</button>
+            <button id="promote-sheet-btn" class="btn btn-dark" type="button" title="Replaces the current build/platemap.csv.">Use this sheet as the platemap</button>
             <span class="note" id="promote-sheet-status" style="margin:0;"></span>
           </div>
-          <p class="note">Replaces the current <code>build/platemap.csv</code>.</p>
           <div class="workbook-tabs" id="workbook-tabs"></div>
           <p class="note" id="workbook-empty">No build workbook uploaded yet.</p>
           <div id="workbook-grid-wrap"></div>
@@ -935,9 +964,8 @@
         </div>
         <div class="analyze-col-resizer" id="analyze-resize-side" title="Drag to resize"></div>
         <div id="analyze-chat-pane">
-          <p class="note" style="margin:0 0 8px;">Ask for a plot from this experiment's platemap
-            and measurement data. Every request replaces the draft below &mdash; nothing is saved
-            until you click Keep figure.</p>
+          <h1 class="help-heading" style="font-size:13px;margin:0 0 4px;">Analyze assistant
+            <span class="info-icon" tabindex="0" title="Ask for a plot from this experiment's platemap and measurement data. Every request replaces the draft below, nothing is saved until you click Keep figure.">?</span></h1>
           <div id="analyze-chat-log"></div>
           <div id="analyze-credential-banner" class="chat-credential-banner"></div>
           <form id="analyze-chat-form" class="chat-form">
@@ -993,15 +1021,14 @@
               </div>
             </div>
             <form id="analyze-crop-export-form" style="display:none;">
-              <span class="note" style="margin:0;">Exports the selected region at this well's own colors and
-                contrast, with a scale bar, into Kept figures.</span>
               <div class="analyze-crop-export-row">
                 <input id="analyze-crop-name-input" type="text" placeholder="Name, e.g. d5-cluster-1"
                        autocomplete="off" required />
                 <input id="analyze-crop-caption-input" type="text" placeholder="Caption, optional"
                        autocomplete="off" />
                 <button id="analyze-crop-cancel-btn" class="btn" type="button">Cancel</button>
-                <button id="analyze-crop-export-btn" class="btn btn-primary" type="submit">Export</button>
+                <button id="analyze-crop-export-btn" class="btn btn-primary" type="submit"
+                        title="Exports the selected region at this well's own colors and contrast, with a scale bar, into Kept figures.">Export</button>
               </div>
             </form>
           </div>
@@ -1015,12 +1042,10 @@
       </div>
       <div id="write-body">
         <div id="write-chat-pane">
-          <p class="note" style="margin:0 0 8px;">Draft the narrative from this experiment's own
-            data by asking in chat below.</p>
-          <button id="generate-figure-btn" class="btn btn-primary" disabled>Generate figure</button>
-          <p class="note" style="margin:0 0 4px;">Writes and runs a real CDK script against this
-            experiment's platemap and measurement data, saved as a rerunnable file. Ask in chat
-            instead to direct what it shows, or request a variant.</p>
+          <h1 class="help-heading" style="font-size:13px;margin:0 0 4px;">Write assistant
+            <span class="info-icon" tabindex="0" title="Draft the narrative from this experiment's own data by asking in chat below.">?</span></h1>
+          <button id="generate-figure-btn" class="btn btn-primary" disabled
+                  title="Writes and runs a real CDK script against this experiment's platemap and measurement data, saved as a rerunnable file. Ask in chat instead to direct what it shows, or request a variant.">Generate figure</button>
           <div id="write-chat-log"></div>
           <div id="write-credential-banner" class="chat-credential-banner"></div>
           <form id="write-chat-form" class="chat-form">
@@ -1032,9 +1057,8 @@
         <div id="write-editor-col">
           <textarea id="experiment-md" spellcheck="false"></textarea>
           <div id="write-blocks">
-            <p class="note" style="margin:0 0 4px;">Blocks from this experiment. "Insert" adds
-              that block's Markdown at the end of the text, as a starting point to edit. Nothing
-              writes to disk until you click Save.</p>
+            <h2 class="help-heading" style="margin:0 0 8px;">Blocks
+              <span class="info-icon" tabindex="0" title='Blocks from this experiment. "Insert" adds that block&#39;s Markdown at the end of the text, as a starting point to edit. Nothing writes to disk until you click Save.'>?</span></h2>
           </div>
         </div>
         <div id="write-preview-col">
@@ -1131,10 +1155,9 @@
         </div>
         <div class="project-home-card">
           <div class="project-home-card-header">
-            <h2>Sequences</h2>
+            <h2 class="help-heading">Sequences
+              <span class="info-icon" tabindex="0" title="Plasmid and part sequences for this project. In an experiment's Write tab, each one can be inserted as an interactive map.">?</span></h2>
           </div>
-          <p class="note" style="margin:0 0 10px;">Plasmid and part sequences for this project. In an
-            experiment's Write tab, each one can be inserted as an interactive map.</p>
           <div id="project-sequences-list"></div>
           <div id="project-sequence-add-row">
             <input id="project-sequence-url" type="text" autocomplete="off"
@@ -1184,9 +1207,8 @@
           <p class="pack-section-title">Completeness</p>
           <div id="completeness-list"></div>
           <div id="notes-list"></div>
-          <p class="pack-section-title" style="margin-top:18px;">Data links</p>
-          <p class="note" style="margin:0 0 8px;">Checks that each attached link still exists and still
-            holds the same data. Nothing is downloaded for a large file.</p>
+          <p class="pack-section-title help-heading" style="margin-top:18px;">Data links
+            <span class="info-icon" tabindex="0" title="Checks that each attached link still exists and still holds the same data. Nothing is downloaded for a large file.">?</span></p>
           <button id="check-links-btn" class="btn btn-sm" type="button">Check links</button>
           <div id="links-list"></div>
         </div>
@@ -1290,6 +1312,20 @@
       <button id="feedback-save-btn" class="btn btn-primary" type="button">Save</button>
       <div id="feedback-status"></div>
       <button id="feedback-close-btn" class="btn btn-quiet" type="button">Close</button>
+    </div>
+  </div>
+  <div id="onboarding-overlay">
+    <div id="onboarding-panel">
+      <h2 id="onboarding-title"></h2>
+      <div id="onboarding-body"></div>
+      <div id="onboarding-dots"></div>
+      <div id="onboarding-actions">
+        <button id="onboarding-skip-btn" class="btn btn-quiet" type="button">Skip</button>
+        <div id="onboarding-actions-next">
+          <button id="onboarding-back-btn" class="btn" type="button">Back</button>
+          <button id="onboarding-next-btn" class="btn btn-primary" type="button">Next</button>
+        </div>
+      </div>
     </div>
   </div>
   <div id="toast" role="status"></div>

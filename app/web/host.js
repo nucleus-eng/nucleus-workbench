@@ -3225,6 +3225,93 @@ async function main() {
     }
   });
 
+  // First-run tour: a few quick steps, one per screen, shown once per
+  // browser profile then reachable again from the toolbar's "Take a tour"
+  // button -- the same local, no-backend pattern as the saved theme above.
+  const ONBOARDING_STORAGE_KEY = "nucleus-bench-onboarded";
+  const ONBOARDING_STEPS = [
+    {
+      title: "Welcome to Nucleus Bench",
+      body: "One experiment moves through four screens: Design, Analyze, Write, and Pack & push. A quick look at each, then you are on your own.",
+    },
+    {
+      title: "Design",
+      body: 'Build or review a plate layout against this experiment\u2019s own composition and provenance files. Click a well to select it. "Apply to selection" writes real changes and runs the real checker.',
+    },
+    {
+      title: "Analyze",
+      body: "Ask the assistant for a plot from the platemap and measurement data, or switch to the image viewer for microscopy. Nothing is saved until you keep a figure.",
+    },
+    {
+      title: "Write",
+      body: "Draft the experiment's narrative in chat, insert generated figures and blocks, and see a rendered preview next to the Markdown you are editing.",
+    },
+    {
+      title: "Pack & push",
+      body: "Pack freezes a numbered snapshot of the experiment inside its own folder. Nothing leaves your computer yet. Push sends that snapshot to the GitHub repository set in Settings.",
+    },
+  ];
+  const tourBtn = document.getElementById("tour-btn");
+  const onboardingOverlay = document.getElementById("onboarding-overlay");
+  const onboardingTitle = document.getElementById("onboarding-title");
+  const onboardingBody = document.getElementById("onboarding-body");
+  const onboardingDots = document.getElementById("onboarding-dots");
+  const onboardingBackBtn = document.getElementById("onboarding-back-btn");
+  const onboardingNextBtn = document.getElementById("onboarding-next-btn");
+  const onboardingSkipBtn = document.getElementById("onboarding-skip-btn");
+  let onboardingStep = 0;
+
+  function renderOnboardingStep() {
+    const step = ONBOARDING_STEPS[onboardingStep];
+    onboardingTitle.textContent = step.title;
+    onboardingBody.textContent = step.body;
+    onboardingDots.replaceChildren(
+      ...ONBOARDING_STEPS.map((_, i) => {
+        const dot = document.createElement("span");
+        dot.className = `onboarding-dot${i === onboardingStep ? " active" : ""}`;
+        return dot;
+      })
+    );
+    onboardingBackBtn.disabled = onboardingStep === 0;
+    onboardingNextBtn.textContent =
+      onboardingStep === ONBOARDING_STEPS.length - 1 ? "Get started" : "Next";
+  }
+
+  function openOnboarding() {
+    onboardingStep = 0;
+    renderOnboardingStep();
+    onboardingOverlay.classList.add("open");
+  }
+
+  function closeOnboarding() {
+    onboardingOverlay.classList.remove("open");
+    try {
+      localStorage.setItem(ONBOARDING_STORAGE_KEY, "1");
+    } catch (err) {}
+  }
+
+  tourBtn.addEventListener("click", openOnboarding);
+  onboardingSkipBtn.addEventListener("click", closeOnboarding);
+  onboardingBackBtn.addEventListener("click", () => {
+    if (onboardingStep === 0) return;
+    onboardingStep -= 1;
+    renderOnboardingStep();
+  });
+  onboardingNextBtn.addEventListener("click", () => {
+    if (onboardingStep === ONBOARDING_STEPS.length - 1) {
+      closeOnboarding();
+      return;
+    }
+    onboardingStep += 1;
+    renderOnboardingStep();
+  });
+
+  let onboarded = true;
+  try {
+    onboarded = localStorage.getItem(ONBOARDING_STORAGE_KEY) === "1";
+  } catch (err) {}
+  if (!onboarded) openOnboarding();
+
   // Chunk 4: the narrowed chat. It never gets a synthetic message for a
   // widget edit (decision 4's sync-point design); it only sees what the
   // scientist actually types. A "state" message back means the assistant's
