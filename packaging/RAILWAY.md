@@ -1,9 +1,9 @@
 # Deploying the web-hosted build to Railway
 
 This is the practical deploy guide for `WEBHOST-SCOPE.md`'s Railway choice. It assumes a Railway
-account and this repo pushed to GitHub. Nothing here is checked against a real Railway deploy
-yet. No Docker daemon was available in the environment that wrote this. Check each step for real
-the first time you run it.
+account and this repo pushed to GitHub. This guide ran once against a real Railway service, which
+is where the `Dockerfile`'s `VOLUME` note and the `docker-entrypoint.sh` `mkdir -p` fix came from.
+Treat it as checked once, not as exhaustively tested.
 
 ## One-time setup
 

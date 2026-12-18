@@ -7,11 +7,11 @@
 # packaging/docker-entrypoint.sh for why `.venv-cdk` is copied there on
 # first boot rather than baked in at that final path directly.
 #
-# Not built or run against a real `docker build` in this environment (none
-# was available). Reviewed carefully against the project's own real
-# dependency list (`.venv-cdk`'s actual installed packages, checked
-# directly, not guessed), but the image itself still needs a real build and
-# a real deploy to confirm it works end to end.
+# Built and deployed once against a real Railway service (see the VOLUME
+# note further down, and packaging/docker-entrypoint.sh, for two real bugs
+# that surfaced only by doing that, not by reading this file). Also reviewed
+# carefully against the project's own real dependency list (`.venv-cdk`'s
+# actual installed packages, checked directly, not guessed).
 FROM python:3.12-slim AS base
 
 WORKDIR /app
