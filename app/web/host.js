@@ -286,6 +286,26 @@ async function main() {
     projectTagPopover.classList.add("open");
   }
 
+  function isExample(exp) {
+    return exp.container.startsWith("examples/");
+  }
+
+  function addGroupRow(label, hint) {
+    const tr = document.createElement("tr");
+    tr.className = "experiment-group";
+    const th = document.createElement("th");
+    th.colSpan = 7;
+    th.scope = "colgroup";
+    th.textContent = label;
+    if (hint) {
+      const span = document.createElement("span");
+      span.textContent = hint;
+      th.appendChild(span);
+    }
+    tr.appendChild(th);
+    experimentsTbody.appendChild(tr);
+  }
+
   function renderExperimentsTable() {
     const query = experimentsSearch.value.trim().toLowerCase();
     const rows = experimentsCatalog.filter((exp) => {
@@ -297,9 +317,21 @@ async function main() {
       return haystack.includes(query);
     });
     experimentsTbody.innerHTML = "";
-    for (const exp of rows) {
+    // Bundled examples are the containers under examples/; everything the
+    // user creates lives under experiments/. The two are listed apart, the
+    // user's own first.
+    const mine = rows.filter((exp) => !isExample(exp));
+    const examples = rows.filter(isExample);
+    const unfiltered = !query && experimentsFilter === "All" && experimentsLibrary === "all";
+    if (mine.length || unfiltered) {
+      addGroupRow("My experiments", mine.length ? "" : "None yet. New experiment starts one.");
+    }
+    for (const exp of [...mine, ...examples]) {
+      if (exp === examples[0]) {
+        addGroupRow("Examples", "Came with the app, to explore and try things on.");
+      }
       const tr = document.createElement("tr");
-      tr.className = "experiment-row";
+      tr.className = isExample(exp) ? "experiment-row is-example" : "experiment-row";
       tr.addEventListener("click", () => gotoContainer(exp.container));
 
       const idCell = document.createElement("td");
@@ -308,7 +340,13 @@ async function main() {
       tr.appendChild(idCell);
 
       const titleCell = document.createElement("td");
-      titleCell.textContent = exp.title || exp.container;
+      if (isExample(exp)) {
+        const badge = document.createElement("span");
+        badge.className = "example-badge";
+        badge.textContent = "Example";
+        titleCell.appendChild(badge);
+      }
+      titleCell.append(exp.title || exp.container);
       tr.appendChild(titleCell);
 
       const statusCell = document.createElement("td");

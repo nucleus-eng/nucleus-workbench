@@ -462,6 +462,17 @@
     border-bottom: 1px solid var(--border-strong);
   }
   #experiments-table td { padding: 10px; border-bottom: 1px solid var(--border); }
+  #experiments-table .experiment-group th { padding-top: 20px; color: var(--ink); }
+  .experiment-group span {
+    margin-left: 10px; font-weight: 400; text-transform: none; letter-spacing: 0;
+    color: var(--ink-muted); font-size: 12px;
+  }
+  .experiment-row.is-example { background: var(--surface-alt); }
+  .example-badge {
+    display: inline-block; margin-right: 8px; font-size: 10px; font-weight: 700;
+    padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border-strong);
+    color: var(--ink-secondary); vertical-align: 1px;
+  }
   .experiment-row { cursor: pointer; }
   .experiment-row:hover { background: var(--surface-hover); }
   .experiment-id { font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); }
