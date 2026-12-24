@@ -209,8 +209,10 @@ seeded data folder: `/app/web/index.html`, `/api/platemap`,
   This pass does not attempt it.
 - **Windows and Linux builds.** These use PyInstaller, per pywebview's own
   guide. This pass does not attempt them.
-- **An app icon.** No `.icns` file exists yet, so the app uses py2app's
-  default icon.
+- **An app icon, checked in the Dock.** `packaging/icon/nucleus-bench.icns` is
+  drawn by `packaging/make_icon.py` and set as the bundle's `iconfile`. It has
+  not been looked at in a built `.app` yet. A launch from source sets the same
+  image as the Dock icon.
 - **A universal2 build.** This build targets one architecture only, the one
   that `.venv-app`'s interpreter and the bundled `claude` CLI binary use
   (arm64, on the machine that built it). It does not support both Intel and

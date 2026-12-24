@@ -166,8 +166,8 @@ OPTIONS = {
         "CFBundleVersion": "0.1.0",
         "NSHighResolutionCapable": True,
     },
-    # No iconfile yet -- no .icns exists in the repo. Follow-up, not a
-    # blocker: the app runs fine with the default py2app icon meanwhile.
+    # Drawn by packaging/make_icon.py.
+    "iconfile": str(REPO_ROOT / "packaging" / "icon" / "nucleus-bench.icns"),
 }
 
 setup(
