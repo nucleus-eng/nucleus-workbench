@@ -19,7 +19,13 @@
     "figures": [
       "figures/image-1.py",
       "figures/image-1.png",
-      "figures/image-1.json"
+      "figures/image-1.json",
+      "figures/size-vs-expression.py",
+      "figures/size-vs-expression.svg",
+      "figures/size-vs-expression.json",
+      "figures/gfp-quantile-ribbon.py",
+      "figures/gfp-quantile-ribbon.svg",
+      "figures/gfp-quantile-ribbon.json"
     ]
   },
   "status": {

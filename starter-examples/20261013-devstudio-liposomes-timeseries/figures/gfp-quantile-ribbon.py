@@ -5,7 +5,7 @@ matplotlib.use("Agg")
 from cdk.analysis import cell as m
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "_drafts" / "draft-3.svg"
+OUT = ROOT / "figures" / "gfp-quantile-ribbon.svg"
 
 # 7 percent per-well, per-timepoint sample of the full 2.3 million object table
 # linked in measurements/cephla-liposomes-timeseries.ref. sample=None keeps every row.
