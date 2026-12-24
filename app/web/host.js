@@ -286,6 +286,26 @@ async function main() {
     projectTagPopover.classList.add("open");
   }
 
+  function isExample(exp) {
+    return exp.container.startsWith("examples/");
+  }
+
+  function addGroupRow(label, hint) {
+    const tr = document.createElement("tr");
+    tr.className = "experiment-group";
+    const th = document.createElement("th");
+    th.colSpan = 7;
+    th.scope = "colgroup";
+    th.textContent = label;
+    if (hint) {
+      const span = document.createElement("span");
+      span.textContent = hint;
+      th.appendChild(span);
+    }
+    tr.appendChild(th);
+    experimentsTbody.appendChild(tr);
+  }
+
   function renderExperimentsTable() {
     const query = experimentsSearch.value.trim().toLowerCase();
     const rows = experimentsCatalog.filter((exp) => {
@@ -297,9 +317,21 @@ async function main() {
       return haystack.includes(query);
     });
     experimentsTbody.innerHTML = "";
-    for (const exp of rows) {
+    // Bundled examples are the containers under examples/; everything the
+    // user creates lives under experiments/. The two are listed apart, the
+    // user's own first.
+    const mine = rows.filter((exp) => !isExample(exp));
+    const examples = rows.filter(isExample);
+    const unfiltered = !query && experimentsFilter === "All" && experimentsLibrary === "all";
+    if (mine.length || unfiltered) {
+      addGroupRow("My experiments", mine.length ? "" : "None yet. New experiment starts one.");
+    }
+    for (const exp of [...mine, ...examples]) {
+      if (exp === examples[0]) {
+        addGroupRow("Examples", "Came with the app, to explore and try things on.");
+      }
       const tr = document.createElement("tr");
-      tr.className = "experiment-row";
+      tr.className = isExample(exp) ? "experiment-row is-example" : "experiment-row";
       tr.addEventListener("click", () => gotoContainer(exp.container));
 
       const idCell = document.createElement("td");
@@ -308,7 +340,13 @@ async function main() {
       tr.appendChild(idCell);
 
       const titleCell = document.createElement("td");
-      titleCell.textContent = exp.title || exp.container;
+      if (isExample(exp)) {
+        const badge = document.createElement("span");
+        badge.className = "example-badge";
+        badge.textContent = "Example";
+        titleCell.appendChild(badge);
+      }
+      titleCell.append(exp.title || exp.container);
       tr.appendChild(titleCell);
 
       const statusCell = document.createElement("td");
@@ -3421,23 +3459,34 @@ async function main() {
   const ONBOARDING_STEPS = [
     {
       title: "Welcome to Nucleus Bench",
+      screen: "experiments",
       body: "One experiment moves through four screens: Design, Analyze, Write, and Pack & push. A quick look at each, then you are on your own.",
     },
     {
       title: "Design",
+      screen: "design",
       body: 'Build or review a plate layout against this experiment\u2019s own composition and provenance files. Click a well to select it. "Apply to selection" writes real changes and runs the real checker.',
     },
     {
       title: "Analyze",
+      screen: "analyze",
       body: "Ask the assistant for a plot from the platemap and measurement data, or switch to the image viewer for microscopy. Nothing is saved until you keep a figure.",
     },
     {
       title: "Write",
+      screen: "write",
       body: "Draft the experiment's narrative in chat, insert generated figures and blocks, and see a rendered preview next to the Markdown you are editing.",
     },
     {
       title: "Pack & push",
-      body: "Pack freezes a numbered snapshot of the experiment inside its own folder. Nothing leaves your computer yet. Push sends that snapshot to the GitHub repository set in Settings.",
+      screen: "pack",
+      body: "Pack freezes a numbered snapshot of the experiment inside its own folder. Nothing leaves your computer yet. Push sends that snapshot to the GitHub repository set in Settings.\nPushing is optional. To set it up, open Settings (the \u22ef menu) and enter a private repository (owner/repo) and a GitHub token with write access to it.",
+    },
+    {
+      title: "Turn on the assistant",
+      screen: "settings",
+      body: "The chat assistant needs your own Anthropic API key:\n1. At console.anthropic.com, open API keys and create a key.\n2. Paste it into New key in Settings (the \u22ef menu).\n3. Click Save.\nEverything else works without a key.",
+      configuredBody: "An Anthropic API key is already set, so the chat assistant is ready. You can change the key in Settings (the \u22ef menu).",
     },
   ];
   const tourBtn = document.getElementById("tour-btn");
@@ -3449,11 +3498,28 @@ async function main() {
   const onboardingNextBtn = document.getElementById("onboarding-next-btn");
   const onboardingSkipBtn = document.getElementById("onboarding-skip-btn");
   let onboardingStep = 0;
+  let screenBeforeTour = "design";
+
+  // Puts the screen a card talks about behind that card. It goes through
+  // the same buttons a click would, so each screen loads its own data.
+  function showTourScreen(name) {
+    settingsOverlay.classList.toggle("open", false);
+    if (name === "settings") openSettings();
+    else if (name === "experiments") browseExperimentsBtn.click();
+    else document.getElementById(`nav-${name}-btn`).click();
+  }
+
+  function needsKeyStep() {
+    return ONBOARDING_STEPS[onboardingStep].screen === "settings" && !anthropicConfigured;
+  }
 
   function renderOnboardingStep() {
     const step = ONBOARDING_STEPS[onboardingStep];
+    showTourScreen(step.screen);
+    onboardingOverlay.classList.toggle("docked", onboardingStep > 0);
     onboardingTitle.textContent = step.title;
-    onboardingBody.textContent = step.body;
+    onboardingBody.textContent =
+      step.screen === "settings" && anthropicConfigured ? step.configuredBody : step.body;
     onboardingDots.replaceChildren(
       ...ONBOARDING_STEPS.map((_, i) => {
         const dot = document.createElement("span");
@@ -3462,18 +3528,33 @@ async function main() {
       })
     );
     onboardingBackBtn.disabled = onboardingStep === 0;
-    onboardingNextBtn.textContent =
-      onboardingStep === ONBOARDING_STEPS.length - 1 ? "Get started" : "Next";
+    onboardingNextBtn.textContent = needsKeyStep()
+      ? "Enter my key"
+      : onboardingStep === ONBOARDING_STEPS.length - 1 ? "Get started" : "Next";
+    onboardingSkipBtn.textContent = needsKeyStep() ? "Later" : "Skip";
   }
 
   function openOnboarding() {
     onboardingStep = 0;
-    renderOnboardingStep();
+    const active = document.querySelector(
+      [...NAV_SCREENS, "experiments"].map((s) => `#${s}-screen.active`).join(",")
+    );
+    screenBeforeTour = active ? active.id.replace("-screen", "") : "design";
+    document.body.classList.add("touring");
     onboardingOverlay.classList.add("open");
+    renderOnboardingStep();
   }
 
-  function closeOnboarding() {
+  // Ends the tour back on the screen it started from. keepSettings leaves
+  // Settings open there, for the card that asks for an API key.
+  function closeOnboarding({ keepSettings = false } = {}) {
     onboardingOverlay.classList.remove("open");
+    document.body.classList.remove("touring");
+    showTourScreen(screenBeforeTour);
+    if (keepSettings) {
+      openSettings();
+      settingsKeyInput.focus();
+    }
     try {
       localStorage.setItem(ONBOARDING_STORAGE_KEY, "1");
     } catch (err) {}
@@ -3484,7 +3565,7 @@ async function main() {
     if (!event.target.closest("#more-menu summary")) moreMenu.open = false;
   });
   tourBtn.addEventListener("click", openOnboarding);
-  onboardingSkipBtn.addEventListener("click", closeOnboarding);
+  onboardingSkipBtn.addEventListener("click", () => closeOnboarding());
   onboardingBackBtn.addEventListener("click", () => {
     if (onboardingStep === 0) return;
     onboardingStep -= 1;
@@ -3492,7 +3573,7 @@ async function main() {
   });
   onboardingNextBtn.addEventListener("click", () => {
     if (onboardingStep === ONBOARDING_STEPS.length - 1) {
-      closeOnboarding();
+      closeOnboarding({ keepSettings: needsKeyStep() });
       return;
     }
     onboardingStep += 1;
@@ -3503,7 +3584,6 @@ async function main() {
   try {
     onboarded = localStorage.getItem(ONBOARDING_STORAGE_KEY) === "1";
   } catch (err) {}
-  if (!onboarded) openOnboarding();
 
   // Chunk 4: the narrowed chat. It never gets a synthetic message for a
   // widget edit (decision 4's sync-point design); it only sees what the
@@ -3591,6 +3671,8 @@ async function main() {
     experimentPicker.value = "";
     browseExperimentsBtn.click();
   }
+  // After Home is chosen, so the tour knows which screen to end on.
+  if (!onboarded) openOnboarding();
 }
 
 main().catch((err) => {

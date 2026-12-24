@@ -462,6 +462,17 @@
     border-bottom: 1px solid var(--border-strong);
   }
   #experiments-table td { padding: 10px; border-bottom: 1px solid var(--border); }
+  #experiments-table .experiment-group th { padding-top: 20px; color: var(--ink); }
+  .experiment-group span {
+    margin-left: 10px; font-weight: 400; text-transform: none; letter-spacing: 0;
+    color: var(--ink-muted); font-size: 12px;
+  }
+  .experiment-row.is-example { background: var(--surface-alt); }
+  .example-badge {
+    display: inline-block; margin-right: 8px; font-size: 10px; font-weight: 700;
+    padding: 1px 7px; border-radius: 10px; border: 1px solid var(--border-strong);
+    color: var(--ink-secondary); vertical-align: 1px;
+  }
   .experiment-row { cursor: pointer; }
   .experiment-row:hover { background: var(--surface-hover); }
   .experiment-id { font-family: var(--font-mono); font-size: 11px; color: var(--ink-muted); }
@@ -820,6 +831,7 @@
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
     padding: 22px; width: 420px; box-shadow: var(--shadow-md);
     display: flex; flex-direction: column; gap: 10px;
+    max-height: calc(100vh - 32px); overflow-y: auto;
   }
   #settings-panel h2 {
     font-size: 14px; font-weight: 650; text-transform: none; letter-spacing: normal;
@@ -884,6 +896,13 @@
     display: none; align-items: center; justify-content: center;
   }
   #onboarding-overlay.open { display: flex; }
+  /* After the welcome card, the card moves to a corner and the dimming
+     lifts, so the screen it describes can be seen behind it. */
+  #onboarding-overlay.docked {
+    background: rgba(10, 10, 9, 0.12); align-items: flex-end; justify-content: flex-end; padding: 20px;
+  }
+  #onboarding-overlay.docked #onboarding-panel { width: 360px; }
+  body.touring #settings-overlay { justify-content: flex-start; padding-left: 24px; }
   #onboarding-panel {
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
     padding: 26px; width: 440px; box-shadow: var(--shadow-md);
@@ -893,7 +912,7 @@
     font-size: 16px; font-weight: 650; text-transform: none; letter-spacing: normal;
     margin: 0; color: var(--ink);
   }
-  #onboarding-body { font-size: 13.5px; line-height: 1.6; color: var(--ink-secondary); min-height: 90px; }
+  #onboarding-body { white-space: pre-line; font-size: 13.5px; line-height: 1.6; color: var(--ink-secondary); min-height: 90px; }
   #onboarding-dots { display: flex; gap: 6px; justify-content: center; }
   .onboarding-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); }
   .onboarding-dot.active { background: var(--accent); }
