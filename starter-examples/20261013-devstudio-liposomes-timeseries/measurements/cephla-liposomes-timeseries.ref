@@ -1,0 +1,15 @@
+kind: measurement
+instrument: cephla
+instrument_class: microscope
+read_type: timeseries-segmentation-parquet
+file:
+  url: https://data.nucleus.engineering/microscopy/nucleus-bnext-01/20261013-devstudio-liposomes-timeseries_2026-10-13_12-07-24.011026.parquet
+  sha256: 716828f90c4ddb74066f51537e34224d259ed583d606e47f5fe69444f2b3cd7f
+  size_bytes: 289183486
+  etag: 7aecfd30ddbae9ab1201815e7f302eac-35
+platemap: ../build/platemap.csv
+image_store: https://data.nucleus.engineering/microscopy/nucleus-bnext-01/20261013-devstudio-liposomes-timeseries_2026-10-13_12-07-24.011026.zarr
+image_store_marker:
+  file: zarr.json
+  sha256: 3d70032e9ededeb7cbdc37d5d2d72abe46ace83ece1434a4e6cf7a2ef3be4698
+note: Full per-object table, 2.3 million objects over 11 wells and 9 timepoints. The figures in this container are made from measurements/liposomes-slim.parquet, a 7 percent random sample per well and timepoint of this file, so they re-run in seconds.

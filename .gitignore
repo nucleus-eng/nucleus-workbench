@@ -36,6 +36,7 @@ _drafts/
 # The one exception: the liposome demo example ships its pre-rendered
 # candidate figures as drafts, so the Analyze screen offers them to Keep.
 !examples/20261013-devstudio-liposomes-timeseries/_drafts/
+!starter-examples/20261013-devstudio-liposomes-timeseries/_drafts/
 
 .DS_Store
 .venv-cdk/

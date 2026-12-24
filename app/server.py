@@ -120,7 +120,9 @@ def _data_root() -> Path:
     if env_root:
         root = Path(env_root)
         root.mkdir(parents=True, exist_ok=True)
-        return root
+        # Resolved, because _container_dir compares resolved paths against it,
+        # and a macOS temporary folder is reached through a symlink.
+        return root.resolve()
     if getattr(sys, "frozen", False):
         root = Path.home() / "Library" / "Application Support" / "Nucleus Bench"
         root.mkdir(parents=True, exist_ok=True)
@@ -152,7 +154,11 @@ def _ensure_data_root_seeded() -> None:
     if bundled_files.is_dir() and not (DATA_ROOT / "project-files").exists():
         shutil.copytree(bundled_files, DATA_ROOT / "project-files")
     seeded_examples = DATA_ROOT / "examples"
-    bundled_examples = RESOURCES_ROOT / "examples"
+    # A source checkout keeps the clean set apart from the working copies in
+    # examples/. A packaged app carries only the clean set, as examples/.
+    bundled_examples = RESOURCES_ROOT / "starter-examples"
+    if not bundled_examples.is_dir():
+        bundled_examples = RESOURCES_ROOT / "examples"
     if not bundled_examples.is_dir():
         return
     seeded_examples.mkdir(parents=True, exist_ok=True)
@@ -2068,6 +2074,19 @@ def _minimal_subprocess_env(**extra: str) -> dict[str, str]:
     return base
 
 
+def _bundled_cdk_env() -> dict[str, str]:
+    """Extra environment for the interpreter bundled inside a packaged app.
+
+    Without PYTHONHOME, that interpreter searches upward, finds py2app's own
+    `Resources/lib/python312.zip`, and loads the app's trimmed standard library
+    instead of its own, so `torch`, `seaborn` and `cellpose` fail to import.
+    PYTHONDONTWRITEBYTECODE keeps it from writing into the signed bundle.
+    """
+    if CDK_PYTHON.parent.parent != RESOURCES_ROOT / "venv-cdk":
+        return {}
+    return {"PYTHONHOME": str(CDK_PYTHON.parent.parent), "PYTHONDONTWRITEBYTECODE": "1"}
+
+
 def _cdk_preexec_fn() -> Any:
     if resource is None:  # Windows has no `resource` module; skip the cap there
         return None
@@ -2102,7 +2121,7 @@ def _run_cdk_subprocess(
         capture_output=True,
         text=True,
         timeout=timeout,
-        env=_minimal_subprocess_env(**(extra_env or {})),
+        env=_minimal_subprocess_env(**_bundled_cdk_env(), **(extra_env or {})),
         preexec_fn=_cdk_preexec_fn(),
     )
 
@@ -2222,6 +2241,16 @@ def _render_png_sibling(script_path: Path, cwd: Path, svg_path: Path) -> bool:
     return png_path.is_file()
 
 
+def _portable_script(script: str, container_dir: Path) -> str:
+    """Replaces a hardcoded path to this container with one derived from the
+    script's own location. The chat assistant sometimes writes the absolute
+    path, which carries the user's account name into the saved figure and stops
+    the script from running on another machine.
+    """
+    hardcoded = r"""Path\(\s*(["'])""" + re.escape(str(container_dir)) + r"""/?\1\s*\)"""
+    return re.sub(hardcoded, "Path(__file__).resolve().parent.parent", script)
+
+
 def run_cdk_script(
     container: str, script: str, output_name: str, caption: str, conditions_shown: list[str]
 ) -> dict[str, Any]:
@@ -2233,7 +2262,7 @@ def run_cdk_script(
     # the same way a slug does elsewhere in this file.
     safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", output_name).strip("-") or "fig-untitled"
     script_path = figures_dir / f"{safe_name}.py"
-    script_path.write_text(script, encoding="utf-8")
+    script_path.write_text(_portable_script(script, container_dir), encoding="utf-8")
     svg_path = figures_dir / f"{safe_name}.svg"
 
     run_result = _run_cdk_script_file(script_path, container_dir, svg_path)
@@ -2352,7 +2381,7 @@ def run_cdk_draft(
         f'"{current_name}"', f'"draft-{entry}.svg"'
     )
     script_path = drafts_dir / f"draft-{entry}.py"
-    script_path.write_text(entry_script, encoding="utf-8")
+    script_path.write_text(_portable_script(entry_script, container_dir), encoding="utf-8")
     svg_path = drafts_dir / f"draft-{entry}.svg"
 
     run_result = _run_cdk_script_file(script_path, container_dir, svg_path)

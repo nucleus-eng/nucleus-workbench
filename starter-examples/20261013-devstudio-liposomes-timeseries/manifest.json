@@ -1,0 +1,36 @@
+{
+  "manifest_version": "v0-draft",
+  "id": "51f21a5d-461c-4244-b6b6-b1286d5a604f",
+  "version": 2,
+  "title": "Devstudio liposome workshop: cell-free expression time series",
+  "build_date": "2026-10-13",
+  "mode": "record",
+  "source": {
+    "kind": "hand-built-example",
+    "origin": "Devstudio liposome workshop, 2026-10-13, platemap from nucleus-eng/devstudio-board devnotes/20261013-validation",
+    "note": "demo example: platemap copied from the workshop DevNote, measurements from the Cephla timeseries at data.nucleus.engineering"
+  },
+  "files": {
+    "narrative": "experiment.md",
+    "platemap": "build/platemap.csv",
+    "measurements": [
+      "measurements/cephla-liposomes-timeseries.ref"
+    ],
+    "figures": [
+      "figures/image-1.py",
+      "figures/image-1.png",
+      "figures/image-1.json"
+    ]
+  },
+  "status": {
+    "platemap_recorded": true,
+    "measurements_linked": true,
+    "figures_generated": true,
+    "annotation_written": true
+  },
+  "open_items": [],
+  "resolved_items": [],
+  "projects": [
+    "Demo project"
+  ]
+}

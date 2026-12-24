@@ -1,0 +1,15 @@
+{
+  "label": "steady-state-vs-dna",
+  "caption": "Kinetic GFP fluorescence over time (RFU vs hours), for every named condition in this plate's own platemap, aggregated to mean with a 95% CI across replicate wells. Made with nucleus-cdk's own format-aware PlateReaderData.plot() one-liner, run against the full block with no filtering. Not a fitted steady-state or dose-response analysis -- the raw timecourse view only.",
+  "code": "figures/steady-state-vs-dna.py",
+  "cdk_version": "0.6.2",
+  "platemap": {
+    "path": "build/platemap.csv",
+    "sha256": "5720d11a9481e0c36a63f3ea3590aae2fcd1e9b41835793b98b9f9fefbe2d83d"
+  },
+  "conditions_shown": [
+    "Standards: mNG, Fluorescein 0-2 \u00b5M",
+    "EsaO-mNG 0.1-9 nM DNA, with and without 5 \u00b5M AHSL",
+    "[EsaO]2-mNG 0.1-9 nM DNA, with and without 5 \u00b5M AHSL"
+  ]
+}

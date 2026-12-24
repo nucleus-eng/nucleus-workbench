@@ -22,10 +22,8 @@ quarantine attribute exactly as documented.
 
 `codesign` also refuses to sign a bundle carrying a resource fork or Finder
 information on the top-level `.app` directory itself, "resource fork, Finder
-information, or similar detritus not allowed". A plain `xattr -cr` does not clear an
-attribute set on that top-level directory entry; this script removes the two
-specific attributes a real build picked up, `com.apple.FinderInfo` and
-`com.apple.fileprovider.fpfs#P`, before signing.
+information, or similar detritus not allowed". In a synced folder those attributes
+come back as soon as they are removed, so this script signs a clean copy outside it.
 
 Usage, from the repo root, after both `bundle_cdk_into_app.py` and
 `bundle_node_into_app.py` (or either one, or neither; this step is harmless either
@@ -33,18 +31,14 @@ way):
     python packaging/sign_app.py
 """
 
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_PATH = REPO_ROOT / "dist" / "Nucleus Bench.app"
-
-# Found on a real build; a future one may pick up others. xattr -d on an attribute
-# that is not present just prints a warning to stderr, so trying a known list here
-# is harmless, not a silent no-op.
-STRAY_ATTRS = ["com.apple.FinderInfo", "com.apple.fileprovider.fpfs#P"]
-
 
 def main() -> None:
     if not APP_PATH.is_dir():
@@ -55,13 +49,18 @@ def main() -> None:
         )
         sys.exit(1)
 
-    for attr in STRAY_ATTRS:
-        subprocess.run(["xattr", "-d", attr, str(APP_PATH)], capture_output=True)
-
     print(f"Signing {APP_PATH} ad-hoc...")
-    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(APP_PATH)], check=True)
+    # A synced folder (iCloud Documents) keeps putting Finder attributes back on
+    # the bundle, which codesign refuses. So sign a copy in the temporary folder,
+    # without those attributes, then move it back.
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / APP_PATH.name
+        subprocess.run(["ditto", "--noextattr", "--norsrc", str(APP_PATH), str(copy)], check=True)
+        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(copy)], check=True)
+        subprocess.run(["codesign", "-v", str(copy)], check=True)
+        shutil.rmtree(APP_PATH)
+        shutil.move(str(copy), str(APP_PATH))
 
-    subprocess.run(["codesign", "-v", str(APP_PATH)], check=True)
     print("Done. Signature verified.")
 
 
