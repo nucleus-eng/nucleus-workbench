@@ -64,3 +64,9 @@ feedback.json
 # running total toward the configured spend cap.
 session_secret.txt
 usage.json
+
+# npm packages for rebuilding app/web/vendor/codemirror.js.
+node_modules/
+
+# Kept figures removed in Analyze, held so a mistake can be undone.
+_removed/

@@ -27,6 +27,7 @@
     --shadow-sm: 0 1px 2px rgba(20, 20, 15, 0.06);
     --shadow-md: 0 6px 20px rgba(20, 20, 15, 0.14);
     --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --syn-keyword: #8b2fa8; --syn-string: #1a7f37; --syn-comment: #6e6e68; --syn-number: #a5520a; --syn-name: #1d4ed8;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -41,6 +42,7 @@
       --accent: #3b82f6;
       --accent-hover: #5b95f7;
       --accent-ink: #0a0a09;
+      --syn-keyword: #d19ae8; --syn-string: #8ccf8c; --syn-comment: #8f8f88; --syn-number: #e8a868; --syn-name: #82aaff;
     }
   }
 
@@ -64,6 +66,7 @@
     --danger: #e31a1c;
     --warn: #ff7f00;
     --success: #006837;
+    --syn-keyword: #8b2fa8; --syn-string: #1a7f37; --syn-comment: #5f6b62; --syn-number: #a5520a; --syn-name: #1d4ed8;
     --shadow-sm: 0 1px 2px rgba(17, 39, 28, 0.08);
     --shadow-md: 0 6px 20px rgba(17, 39, 28, 0.16);
   }
@@ -93,6 +96,18 @@
   }
   .btn-quiet:not(:disabled):hover { background: var(--surface-hover); color: var(--ink); }
   .btn-dark { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+  .btn-danger { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 600; }
+  .btn-danger:not(:disabled):hover { background: var(--danger); filter: brightness(0.9); }
+
+  /* The app's own "are you sure", in place of the system's confirm box. */
+  #confirm-dialog { border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+    background: var(--surface); color: var(--ink); padding: 20px 22px; width: min(400px, 92vw);
+    box-shadow: var(--shadow-md); }
+  #confirm-dialog::backdrop { background: rgba(10, 10, 9, 0.45); }
+  #confirm-dialog h2 { margin: 0 0 8px; font-size: 14px; font-weight: 650; text-transform: none;
+    letter-spacing: normal; color: var(--ink); overflow-wrap: anywhere; }
+  #confirm-dialog p { margin: 0 0 18px; font-size: 13px; line-height: 1.5; color: var(--ink-secondary); }
+  #confirm-dialog form { display: flex; justify-content: flex-end; gap: 8px; }
 
   h1 { font-size: 16px; font-weight: 650; margin: 0 0 4px; letter-spacing: -0.01em; }
   h2 { font-size: 11.5px; font-weight: 650; text-transform: uppercase; letter-spacing: 0.04em;
@@ -157,8 +172,18 @@
      never requires going back to Design first. */
   #global-toolbar {
     display: flex; align-items: center; gap: 14px; padding: 10px 12px; flex: none;
-    border-bottom: 1px solid var(--border); background: var(--surface-alt); flex-wrap: wrap;
+    border-bottom: 1px solid var(--border); background: var(--surface-alt);
   }
+  #global-toolbar .btn { white-space: nowrap; }
+  #more-menu { position: relative; margin-left: auto; flex: none; }
+  #more-menu summary { list-style: none; cursor: pointer; user-select: none; }
+  #more-menu summary::-webkit-details-marker { display: none; }
+  #more-menu-items { position: absolute; right: 0; top: calc(100% + 4px); z-index: 15; min-width: 160px;
+    display: flex; flex-direction: column; padding: 4px; background: var(--surface);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
+  #more-menu-items .btn { text-align: left; }
+  @media (max-width: 1499px) { #global-toolbar .container-label { display: none; } }
+  @media (max-width: 1099px) { #global-toolbar { gap: 8px; } #global-toolbar #experiment-picker { max-width: 160px; } }
   .toolbar-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
   .toolbar-group-label {
     font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
@@ -177,6 +202,7 @@
   #screen-nav .btn.active { background: var(--ink); color: var(--surface); cursor: default; }
   #global-toolbar .container-label {
     font-size: 11px; color: var(--ink-muted); font-family: var(--font-mono); margin-left: auto;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   #experiment-picker {
     padding: 6px 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
@@ -486,66 +512,113 @@
   #write-preview-frame { flex: 1; border: none; width: 100%; }
 
   /* ---------- Analyze screen ---------- */
-  /* Three resizable columns (left metadata/galleries, center chat, right
-     figure-over-code), modeled on an IDE-style layout per the user's own
-     request -- #analyze-side and #analyze-chat-pane carry an explicit,
-     draggable width; #analyze-main fills whatever space is left. */
+  /* A narrow rail, one side panel it opens and closes (figures, data,
+     assistant), then the script and its figure side by side. */
   #analyze-body { flex: 1; display: flex; min-height: 0; }
-  #analyze-col-resizer, .analyze-col-resizer {
+  .analyze-col-resizer {
     width: 5px; flex: none; cursor: col-resize; background: var(--border);
   }
   .analyze-col-resizer:hover, .analyze-col-resizer.dragging { background: var(--border-strong); }
+  #analyze-screen:not([data-readout="microscopy"]) #analyze-toolbar { display: none; }
+  #analyze-rail {
+    width: 58px; flex: none; display: flex; flex-direction: column; gap: 4px; padding: 8px 4px;
+    border-right: 1px solid var(--border); background: var(--surface-alt);
+  }
+  .analyze-rail-btn {
+    font: inherit; font-size: 11px; padding: 8px 0; border: none; border-radius: var(--radius-sm);
+    background: none; color: var(--ink-secondary); cursor: pointer;
+  }
+  .analyze-rail-btn:hover { background: var(--surface-hover); }
+  .analyze-rail-btn[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
   #analyze-side {
-    width: 300px; flex: none; border-right: 1px solid var(--border); padding: 16px;
+    width: 260px; flex: none; padding: 12px; min-height: 0;
     overflow-y: auto; background: var(--surface-alt); display: flex; flex-direction: column; gap: 22px;
   }
+  #analyze-screen[data-panel=""] #analyze-side, #analyze-screen[data-panel=""] #analyze-resize-side { display: none; }
+  #analyze-screen:not([data-panel="figures"]) #analyze-side-platereader,
+  #analyze-screen:not([data-panel="figures"]) #analyze-side-microscopy,
+  #analyze-screen:not([data-panel="data"]) #analyze-inputs,
+  #analyze-screen:not([data-panel="chat"]) #analyze-chat-pane { display: none; }
+  #analyze-side-platereader { display: flex; flex-direction: column; gap: 22px; }
   .analyze-side-section { display: flex; flex-direction: column; }
-  #analyze-chat-pane {
-    width: 320px; flex: none; padding: 16px; display: flex; flex-direction: column;
-    gap: 8px; min-height: 0; background: var(--surface-alt);
-  }
+  #analyze-chat-pane { flex: 1; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
   #analyze-chat-log {
     flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 0;
   }
-  #analyze-main {
-    flex: 1; min-width: 240px; padding: 20px; display: flex; flex-direction: column; min-height: 0;
+  #analyze-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+  #analyze-main-platereader { flex: 1; min-height: 0; display: flex; }
+  #analyze-code-col, #analyze-figure-col {
+    display: flex; flex-direction: column; min-height: 0; padding: 10px 12px; gap: 8px;
   }
+  #analyze-code-col { width: 50%; flex: 0 1 auto; min-width: 300px; }
+  #analyze-figure-col { flex: 1 1 0; min-width: 320px; }
   .analyze-draft-header {
     flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    margin-bottom: 14px;
+    min-height: 32px;
   }
+  .analyze-draft-heading { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; line-height: 1.3; }
   .analyze-draft-title { font-size: 13px; font-weight: 650; }
-  .analyze-draft-subtitle { font-size: 11px; color: var(--ink-muted); margin-left: 6px; font-weight: 500; }
-  .analyze-draft-actions { display: flex; gap: 8px; }
-  /* Figure on top, code below, both visible together (not a toggle anymore)
-     so a scientist can see what a script produced while still editing it. */
+  .analyze-draft-subtitle { font-size: 11px; color: var(--ink-muted); font-weight: 500; }
+  .analyze-draft-actions { display: flex; gap: 8px; flex: none; }
+  .analyze-draft-actions .btn { white-space: nowrap; }
+  #analyze-status:empty { display: none; }
+  #analyze-status { flex: none; overflow-wrap: anywhere; }
   #analyze-figure-pane {
-    flex: none; height: 300px; min-height: 120px; border: 1px solid var(--border);
+    flex: 1; min-height: 0; border: 1px solid var(--border);
     border-radius: var(--radius-md); display: flex; align-items: center; justify-content: center;
-    background: var(--surface-alt); overflow: auto; padding: 12px;
+    background: var(--surface-alt); overflow: hidden; padding: 8px;
   }
   /* Fills the pane and scales up to it, not just down from it: a
      matplotlib SVG carries its own fixed intrinsic size, so without this a
      small source figure sits at that size inside a much bigger pane
      instead of filling it. */
-  #analyze-figure-pane img { width: 100%; height: 100%; object-fit: contain; }
-  #analyze-draft-empty { font-size: 13px; color: var(--ink-muted); text-align: center; }
-  .analyze-row-resizer, #analyze-resize-row {
-    height: 5px; flex: none; cursor: row-resize; background: var(--border); margin: 10px 0;
+  #analyze-figure-pane img { width: 100%; height: 100%; object-fit: contain; cursor: zoom-in; }
+  /* While a script runs: a spinner on Run and over the figure, and the old
+     figure dimmed so it does not read as the new result. */
+  #analyze-figure-pane { position: relative; }
+  #analyze-screen.running #analyze-figure-pane > * { opacity: 0.25; }
+  #analyze-screen.running #analyze-draft-empty { visibility: hidden; }
+  #analyze-screen.running #analyze-run-btn { opacity: 1; cursor: progress; }
+  #analyze-screen.running #analyze-run-btn::before,
+  #analyze-screen.running #analyze-figure-pane::after {
+    content: ""; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent;
+    animation: analyze-spin 0.8s linear infinite;
   }
-  .analyze-row-resizer:hover, .analyze-row-resizer.dragging { background: var(--border-strong); }
-  #analyze-main-platereader { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #analyze-screen.running #analyze-run-btn::before {
+    display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px;
+  }
+  #analyze-screen.running #analyze-figure-pane::after {
+    position: absolute; top: 50%; left: 50%; width: 34px; height: 34px; margin: -17px 0 0 -17px;
+    border-width: 3px; color: var(--accent);
+  }
+  @keyframes analyze-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) {
+    #analyze-screen.running #analyze-run-btn::before,
+    #analyze-screen.running #analyze-figure-pane::after { animation-duration: 3s; }
+  }
+  #analyze-draft-empty { font-size: 13px; color: var(--ink-muted); text-align: center; }
+  #analyze-record-wrap { flex: none; font-size: 12px; }
+  #analyze-record-wrap[hidden] { display: none; }
+  #analyze-record-wrap summary, #analyze-output-wrap summary { cursor: pointer; color: var(--ink-muted); }
+  #analyze-record { max-height: 32vh; overflow-y: auto; padding-top: 8px; }
+  #analyze-enlarge {
+    width: 96vw; height: 94vh; max-width: none; max-height: none; padding: 12px; cursor: zoom-out;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: #fff;
+  }
+  #analyze-enlarge::backdrop { background: rgba(0,0,0,0.5); }
+  #analyze-enlarge img { width: 100%; height: 100%; object-fit: contain; }
   .analyze-history-card.selected { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
-  #analyze-code-pane { flex: 1; min-height: 220px; display: flex; flex-direction: column; gap: 8px; }
+  #analyze-code-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
   #analyze-code-empty { font-size: 13px; color: var(--ink-muted); }
   #analyze-code-editor {
-    flex: 1; min-height: 180px; width: 100%; resize: none; font: 12px/1.5 var(--font-mono);
-    padding: 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-    background: var(--surface); color: inherit;
+    flex: 1; min-height: 0; overflow: hidden;
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
   }
+  #analyze-code-editor[hidden], #analyze-output-wrap[hidden], #analyze-code-empty[hidden] { display: none; }
+  #analyze-output-wrap { flex: none; font-size: 12px; }
   #analyze-run-output {
-    flex: none; width: 100%; margin: 0; font: 11.5px/1.5 var(--font-mono); white-space: pre-wrap;
-    text-align: left; color: var(--ink-secondary); max-height: 160px; overflow-y: auto;
+    width: 100%; margin: 6px 0 0; font: 11.5px/1.5 var(--font-mono); white-space: pre-wrap;
+    overflow-wrap: anywhere; text-align: left; color: var(--ink-secondary); max-height: 22vh; overflow-y: auto;
     padding: 8px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm);
     background: var(--surface-alt);
   }
@@ -563,7 +636,8 @@
   .analyze-kept-card img {
     width: 100%; height: 72px; object-fit: contain; background: var(--surface); display: block;
   }
-  .analyze-kept-card-label { font-size: 11px; padding: 5px 7px; color: var(--ink-secondary); }
+  .analyze-kept-card-label { font-size: 11px; color: var(--ink-secondary); overflow: hidden;
+    text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   #analyze-history-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
   .analyze-history-card {
     border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden;
@@ -581,6 +655,8 @@
   }
   .analyze-history-kept-badge { font-size: 10px; font-weight: 650; color: var(--success); flex: none; }
   .analyze-history-keep-btn { flex: none; }
+  .analyze-drafts-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+  .analyze-history-actions { display: flex; align-items: center; gap: 4px; flex: none; }
   #analyze-record { display: flex; flex-direction: column; gap: 14px; }
   .record-row { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
   .record-row label {
@@ -601,7 +677,7 @@
      attribute so plain CSS handles which half shows -- host.js only
      toggles that one attribute and manages the vizarr widget's own
      lifecycle underneath it. */
-  #analyze-mode-toggle { margin-left: auto; }
+  #analyze-mode-toggle { margin-left: auto; margin-bottom: 0; }
   #analyze-screen:not([data-mode="microscopy"]) #analyze-side-microscopy,
   #analyze-screen:not([data-mode="microscopy"]) #analyze-main-microscopy { display: none; }
   #analyze-screen[data-mode="microscopy"] #analyze-side-platereader,
@@ -629,7 +705,7 @@
   .analyze-well-row-remove:hover { color: var(--danger); background: var(--surface-hover); }
   #analyze-well-empty { font-size: 12px; color: var(--ink-muted); }
 
-  #analyze-main-microscopy { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #analyze-main-microscopy { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 12px; gap: 8px; }
   #analyze-microscopy-store-row {
     flex: none; display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
   }
@@ -836,9 +912,8 @@
 </head>
 <body>
   <div id="global-toolbar">
-    <div class="toolbar-group">
-      <span class="toolbar-group-label">Experiment</span>
-      <select id="experiment-picker">
+    <div class="toolbar-group" style="flex-wrap:nowrap;">
+      <select id="experiment-picker" aria-label="Experiment">
         <option value="">Open experiment…</option>
       </select>
       <button id="browse-experiments-btn" class="btn">Home</button>
@@ -852,9 +927,14 @@
       <button id="nav-pack-btn" class="btn" data-screen="pack">Pack &amp; push</button>
     </div>
     <span class="container-label" id="container-label"></span>
-    <button id="tour-btn" class="btn" type="button">Take a tour</button>
-    <button id="feedback-btn" class="btn" type="button">Feedback</button>
-    <button id="settings-btn" class="btn" type="button">Settings</button>
+    <details id="more-menu">
+      <summary class="btn" aria-label="Settings, feedback and tour" title="Settings, feedback and tour">&#8943;</summary>
+      <div id="more-menu-items">
+        <button id="settings-btn" class="btn btn-quiet" type="button">Settings</button>
+        <button id="feedback-btn" class="btn btn-quiet" type="button">Feedback</button>
+        <button id="tour-btn" class="btn btn-quiet" type="button">Take a tour</button>
+      </div>
+    </details>
   </div>
   <div id="screens">
     <div id="design-screen" class="screen active">
@@ -922,23 +1002,27 @@
         </div>
       </div>
     </div>
-    <div id="analyze-screen" class="screen" data-mode="platereader">
+    <div id="analyze-screen" class="screen" data-mode="platereader" data-panel="">
       <div id="analyze-toolbar">
-        <span id="analyze-status"></span>
         <div class="filter-group" id="analyze-mode-toggle">
           <button id="analyze-mode-platereader-btn" class="filter-pill active" type="button">Figures</button>
           <button id="analyze-mode-microscopy-btn" class="filter-pill" type="button">Image viewer</button>
         </div>
       </div>
       <div id="analyze-body">
+        <nav id="analyze-rail" aria-label="Side panel">
+          <button class="analyze-rail-btn" type="button" data-panel="figures" aria-pressed="false">Figures</button>
+          <button class="analyze-rail-btn" type="button" data-panel="data" aria-pressed="false">Data</button>
+          <button class="analyze-rail-btn" type="button" data-panel="chat" aria-pressed="false">Chat</button>
+        </nav>
         <div id="analyze-side">
           <div id="analyze-inputs"></div>
           <div id="analyze-side-platereader">
-            <div id="analyze-record">
-              <p id="analyze-record-empty">No draft yet. Ask the assistant for a plot.</p>
-            </div>
             <div class="analyze-side-section">
-              <p class="analyze-kept-title">Drafts, this session</p>
+              <div class="analyze-drafts-head">
+                <p class="analyze-kept-title">Drafts</p>
+                <button id="analyze-discard-all-btn" class="btn btn-sm btn-quiet" type="button">Discard all</button>
+              </div>
               <div id="analyze-history-grid"></div>
               <p class="note" id="analyze-history-empty" style="margin-top:8px;">Nothing earlier yet.</p>
             </div>
@@ -961,8 +1045,6 @@
               <p class="note" id="analyze-well-empty" style="margin-top:8px;">No wells added yet.</p>
             </div>
           </div>
-        </div>
-        <div class="analyze-col-resizer" id="analyze-resize-side" title="Drag to resize"></div>
         <div id="analyze-chat-pane">
           <h1 class="help-heading" style="font-size:13px;margin:0 0 4px;">Analyze assistant
             <span class="info-icon" tabindex="0" title="Ask for a plot from this experiment's platemap and measurement data. Every request replaces the draft below, nothing is saved until you click Keep figure.">?</span></h1>
@@ -974,26 +1056,49 @@
             <button id="analyze-chat-send" class="btn btn-primary chat-send" type="submit">Send</button>
           </form>
         </div>
-        <div class="analyze-col-resizer" id="analyze-resize-chat" title="Drag to resize"></div>
+        </div>
+        <div class="analyze-col-resizer" id="analyze-resize-side" title="Drag to resize"></div>
         <div id="analyze-main">
           <div id="analyze-main-platereader">
-            <div class="analyze-draft-header">
-              <div>
-                <span class="analyze-draft-title">Draft figure</span>
-                <span class="analyze-draft-subtitle" id="analyze-draft-subtitle">Not saved yet</span>
+            <div id="analyze-code-col">
+              <div class="analyze-draft-header">
+                <div class="analyze-draft-heading"><span class="analyze-draft-title">Script</span></div>
+                <div class="analyze-draft-actions">
+                  <button id="analyze-new-btn" class="btn" type="button">New analysis</button>
+                  <button id="analyze-run-btn" class="btn btn-primary" type="button" title="Run the script (&#8984;&#8629;)" disabled>Run &#8984;&#8629;</button>
+                </div>
               </div>
-              <div class="analyze-draft-actions">
-                <button id="analyze-new-btn" class="btn" type="button">New analysis</button>
-                <button id="analyze-run-btn" class="btn" disabled>Run</button>
-                <button id="analyze-keep-btn" class="btn btn-dark" disabled>Keep figure</button>
+              <div id="analyze-code-pane">
+                <p id="analyze-code-empty" class="note">Nothing to run yet.</p>
+                <div id="analyze-code-editor" hidden></div>
+                <details id="analyze-output-wrap" open hidden>
+                  <summary>Output</summary>
+                  <pre id="analyze-run-output"></pre>
+                </details>
               </div>
             </div>
-            <div id="analyze-figure-pane">
-              <p id="analyze-draft-empty">Ask the assistant for a plot, or click New analysis, to see a figure here.</p>
-            </div>
-            <div class="analyze-row-resizer" id="analyze-resize-row" title="Drag to resize"></div>
-            <div id="analyze-code-pane">
-              <p id="analyze-code-empty" class="note">Nothing to run yet.</p>
+            <div class="analyze-col-resizer" id="analyze-resize-code" title="Drag to resize"></div>
+            <div id="analyze-figure-col">
+              <div class="analyze-draft-header">
+                <div class="analyze-draft-heading">
+                  <span class="analyze-draft-title">Draft figure</span>
+                  <span class="analyze-draft-subtitle" id="analyze-draft-subtitle">Not saved yet</span>
+                </div>
+                <div class="analyze-draft-actions">
+                  <button id="analyze-enlarge-btn" class="btn" type="button" disabled>Enlarge</button>
+                  <button id="analyze-keep-btn" class="btn btn-dark" type="button" disabled>Keep figure</button>
+                </div>
+              </div>
+              <span id="analyze-status" aria-live="polite"></span>
+              <div id="analyze-figure-pane">
+                <p id="analyze-draft-empty">Ask the assistant for a plot, or click New analysis, to see a figure here.</p>
+              </div>
+              <details id="analyze-record-wrap">
+                <summary>Caption and figure record</summary>
+                <div id="analyze-record">
+                  <p id="analyze-record-empty">No draft yet.</p>
+                </div>
+              </details>
             </div>
           </div>
           <div id="analyze-main-microscopy">
@@ -1035,6 +1140,15 @@
         </div>
       </div>
     </div>
+    <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-body"></p>
+      <form method="dialog">
+        <button class="btn" value="cancel" autofocus>Cancel</button>
+        <button class="btn btn-danger" id="confirm-ok-btn" value="ok"></button>
+      </form>
+    </dialog>
+    <dialog id="analyze-enlarge" aria-label="Figure, enlarged"><img alt="Figure" /></dialog>
     <div id="write-screen" class="screen">
       <div id="write-toolbar">
         <button id="write-save-btn" class="btn btn-dark">Save</button>
