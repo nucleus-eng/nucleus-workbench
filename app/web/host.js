@@ -1389,6 +1389,7 @@ async function main() {
   // The saved figures, as last loaded, and the figure the chat was asked to
   // change (the one open in the editor when a message was sent).
   let analyzeKept = [];
+  let autoOpenedFigure = false;
   let chatTargetName = null;
   const analyzeKeepNewBtn = document.getElementById("analyze-keep-new-btn");
   const analyzeVersionsRow = document.getElementById("analyze-versions");
@@ -1669,6 +1670,29 @@ async function main() {
     analyzeRecord.appendChild(note);
   }
 
+  // Puts a saved figure's script and image in the editor.
+  async function openSavedFigure(fig) {
+    analyzeStatus.textContent = "Loading this figure's analysis…";
+    try {
+      const res = await fetch(containerUrl(fig.py));
+      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      const script = await res.text();
+      analyzeStatus.textContent = "";
+      enterCodeEditSession(
+        script,
+        {
+          output_name: fig.output_name,
+          caption: fig.caption || "",
+          conditions_shown: fig.conditions_shown || [],
+        },
+        `Editing saved figure ${fig.output_name} (v${fig.version}). Run to preview a change.`,
+        fig.image
+      );
+    } catch (err) {
+      analyzeStatus.textContent = `Could not load that figure's script: ${err.message}`;
+    }
+  }
+
   function renderAnalyzeKept(kept) {
     // A count on the rail's Figures button, so a closed panel still shows
     // that this experiment has saved figures.
@@ -1699,25 +1723,7 @@ async function main() {
         card.addEventListener("click", async () => {
           if (!(await mayDiscardEdits())) return;
           setAnalyzeMode("platereader");
-          analyzeStatus.textContent = "Loading this figure's analysis…";
-          try {
-            const res = await fetch(containerUrl(fig.py));
-            if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-            const script = await res.text();
-            analyzeStatus.textContent = "";
-            enterCodeEditSession(
-              script,
-              {
-                output_name: fig.output_name,
-                caption: fig.caption || "",
-                conditions_shown: fig.conditions_shown || [],
-              },
-              `Editing saved figure ${fig.output_name} (v${fig.version}). Run to preview a change.`,
-              fig.image
-            );
-          } catch (err) {
-            analyzeStatus.textContent = `Could not load that figure's script: ${err.message}`;
-          }
+          openSavedFigure(fig);
         });
       }
       const img = document.createElement("img");
@@ -2065,6 +2071,15 @@ async function main() {
         : hasNewDraft && editorEntry === "pending"
           ? `The assistant made a new figure${latestDraft ? `, ${latestDraft.output_name}` : ""}. The script you have open is unchanged. The new one is under Figures.`
           : "";
+      // An experiment that already has saved figures opens on one of them,
+      // not on an empty editor. Once per page, and never over something open.
+      if (!autoOpenedFigure && editorEntry === null && !currentDraft && analyzeScreen.dataset.mode === "platereader") {
+        const first = analyzeKept.find((f) => f.kind !== "microscopy" && f.py);
+        if (first) {
+          autoOpenedFigure = true;
+          await openSavedFigure(first);
+        }
+      }
     } catch (err) {
       analyzeStatus.textContent = `Could not load: ${err.message}`;
     }
