@@ -1,6 +1,6 @@
 {
   "kind": "microscopy",
-  "caption": "temp",
+  "caption": "Well D5, first timepoint: GFP (green) and rhodamine (red) channels, cropped to a region of the field of view.",
   "well_label": "D5",
   "source": "https://data.nucleus.engineering/microscopy/nucleus-bnext-01/20261013-devstudio-liposomes-timeseries_2026-10-13_12-07-24.011026.zarr/D/5/0",
   "colors": [

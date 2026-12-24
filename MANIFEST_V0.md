@@ -1,6 +1,6 @@
 # Container manifest v0
 
-This is the first written version of the Nucleus Bench container format, drawn from the hand-built example at `examples/20260925-dna-titration/`, not designed in the abstract. It is a draft. When Phase 2 or Phase 3 finds a gap, update it and record the reason in `ROADMAP.md`.
+This is the first written version of the Nucleus Bench container format, drawn from a hand-built DNA titration example (an early working copy; the examples that ship with the app are in `starter-examples/`), not designed in the abstract. It is a draft. When Phase 2 or Phase 3 finds a gap, update it and record the reason in `ROADMAP.md`.
 
 ## Container layout
 

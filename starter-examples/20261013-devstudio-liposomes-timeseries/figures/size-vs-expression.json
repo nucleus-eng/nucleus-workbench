@@ -1,0 +1,29 @@
+{
+  "label": "size-vs-expression",
+  "caption": "Liposome volume against mean GFP at timepoints 0, 4 and 8, with a fitted slope per panel. Slope 0 means expression is independent of size. Made with nucleus-cdk plot_size_expression.",
+  "code": "figures/size-vs-expression.py",
+  "cdk_version": "0.6.2",
+  "data": {
+    "measurement": "measurements/cephla-liposomes-timeseries.ref",
+    "sha256": "ee3f5fb3b290bce26fee8073fb32de3f47e8a36113930d6986600beca22b4ffe",
+    "note": "7 percent sample, measurements/liposomes-slim.parquet"
+  },
+  "platemap": {
+    "path": "build/platemap.csv",
+    "sha256": "1a7cf37bc68b1281fee75f1205fc6b01f2889023d5f21add63cdc7f3aa636293"
+  },
+  "conditions_shown": [
+    "Prep 1 (D5)",
+    "Prep 2 (D6)",
+    "Prep 3 (D7)",
+    "Prep 4 (D8)",
+    "Prep 5 (D9)",
+    "Prep 6 (E5)",
+    "Prep 7 (E6)",
+    "Prep 8 (E7)",
+    "Prep 9 (E8)",
+    "Prep 10 (E9)",
+    "Prep 11 (E10)"
+  ],
+  "version": 1
+}

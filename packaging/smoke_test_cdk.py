@@ -23,8 +23,8 @@ IMPORTS = "import timeit, cdk, numpy, pandas, matplotlib, seaborn, torch, cellpo
 SCRIPTS = [
     "20260506-cytosol-lifetime-1-preincubation/figures/kinetics.py",
     "20260609-cytosol-lifetime-4-mixtures/figures/yield-vs-control.py",
-    "20261013-devstudio-liposomes-timeseries/_drafts/draft-2.py",
-    "20261013-devstudio-liposomes-timeseries/_drafts/draft-3.py",
+    "20261013-devstudio-liposomes-timeseries/figures/size-vs-expression.py",
+    "20261013-devstudio-liposomes-timeseries/figures/gfp-quantile-ribbon.py",
 ]
 
 

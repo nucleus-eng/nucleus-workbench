@@ -83,8 +83,8 @@ tool per platform, not one tool for every platform.
   bundle's `Contents/Resources` folder.
 - `starter-examples/` is bundled as `examples/`. It is the clean test set, separate
   from the working copies in `examples/`. That
-  folder holds 146M of the 147M in `examples/20260925-dna-titration`. The
-  real seed content is about 1MB. The app never writes to this bundled
+  folder holds large build output and test data, about 146M of 147M in one
+  experiment. The real seed content is about 19MB. The app never writes to this bundled
   copy at runtime.
 - The build forces in the whole `claude_agent_sdk` package through
   `OPTIONS['packages']`, instead of leaving it to dependency analysis. The
