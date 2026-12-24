@@ -23,15 +23,20 @@ The result is a working .app, not yet a .dmg -- wrapping it for download is
 a separate, later step.
 """
 
+import json
 import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from setuptools import setup
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "app"))
+from version import __version__ as APP_VERSION  # noqa: E402
+
 ENTRY_POINT = [str(REPO_ROOT / "app" / "pywebview_main.py")]
 
 
@@ -108,8 +113,28 @@ def _tree(
     return entries
 
 
+def _write_build_info() -> Path:
+    """Stamps which commit and day this build came from, so a running app can
+    say what it is. Read by app/server.py's _build_info()."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True).stdout.strip()
+
+    info = {
+        "version": APP_VERSION,
+        "commit": git("rev-parse", "--short=8", "HEAD") or None,
+        "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+        "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
+        "source": "packaged app",
+    }
+    path = REPO_ROOT / "build" / "build_info.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 DATA_FILES = (
-    _tree(REPO_ROOT / "app" / "web", "app/web")
+    [("", [str(_write_build_info()), str(REPO_ROOT / "vendored.json")])]
+    + _tree(REPO_ROOT / "app" / "web", "app/web")
     + _tree(REPO_ROOT / "tools" / "nucleus-skills", "tools/nucleus-skills")
     + _tree(REPO_ROOT / "vendor" / "nucleus-platemap-plugin", "vendor/nucleus-platemap-plugin")
     + _tree(REPO_ROOT / "plugins", "plugins")
@@ -162,8 +187,8 @@ OPTIONS = {
         "CFBundleName": "Nucleus Bench",
         "CFBundleDisplayName": "Nucleus Bench",
         "CFBundleIdentifier": "bio.bnext.nucleus-bench",
-        "CFBundleShortVersionString": "0.1.0",
-        "CFBundleVersion": "0.1.0",
+        "CFBundleShortVersionString": APP_VERSION,
+        "CFBundleVersion": APP_VERSION,
         "NSHighResolutionCapable": True,
     },
     # Drawn by packaging/make_icon.py.
