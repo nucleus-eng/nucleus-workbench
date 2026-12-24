@@ -1,0 +1,16 @@
+{
+  "wells": [
+    {
+      "label": "D5",
+      "source": "https://data.nucleus.engineering/microscopy/nucleus-bnext-01/20261013-devstudio-liposomes-timeseries_2026-10-13_12-07-24.011026.zarr/D/5/0",
+      "colors": ["00FF00", "FF0000"],
+      "contrast_limits": [[800, 4000], [1000, 7000]]
+    },
+    {
+      "label": "E6",
+      "source": "https://data.nucleus.engineering/microscopy/nucleus-bnext-01/20261013-devstudio-liposomes-timeseries_2026-10-13_12-07-24.011026.zarr/E/6/0",
+      "colors": ["00FF00", "FF0000"],
+      "contrast_limits": [[800, 4000], [1000, 7000]]
+    }
+  ]
+}

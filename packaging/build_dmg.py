@@ -15,6 +15,7 @@ Usage, from the repo root, after `python packaging/setup.py py2app` (plus the tw
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -34,14 +35,14 @@ def main() -> None:
     if DMG_PATH.exists():
         DMG_PATH.unlink()
 
-    staging_dir = REPO_ROOT / "build" / "_dmg_staging"
-    if staging_dir.exists():
-        shutil.rmtree(staging_dir)
-    staging_dir.mkdir(parents=True)
+    # Outside the repo, so a synced folder cannot tag the signed copy.
+    staging_dir = Path(tempfile.mkdtemp(prefix="nucleus-bench-dmg-"))
     # A dmg whose root is just the .app, plus an Applications symlink, is the
     # standard macOS drag-to-install layout: double-click to mount, drag the icon
     # onto Applications.
-    shutil.copytree(APP_PATH, staging_dir / "Nucleus Bench.app", symlinks=True)
+    staged_app = staging_dir / "Nucleus Bench.app"
+    subprocess.run(["ditto", "--noextattr", "--norsrc", str(APP_PATH), str(staged_app)], check=True)
+    subprocess.run(["codesign", "-v", "--strict", str(staged_app)], check=True)
     (staging_dir / "Applications").symlink_to("/Applications")
 
     print(f"Building {DMG_PATH}...")

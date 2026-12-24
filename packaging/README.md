@@ -22,7 +22,9 @@ pip install -r packaging/requirements-build.txt
 python packaging/setup.py py2app
 python packaging/bundle_cdk_into_app.py
 python packaging/bundle_node_into_app.py
+python packaging/scrub_paths.py
 python packaging/sign_app.py
+python packaging/smoke_test_cdk.py
 python packaging/build_dmg.py
 ```
 
@@ -38,12 +40,14 @@ The fifth command runs the main build. The sixth and seventh commands copy in
 one of the fifth command's own `data_files`. See "What gets bundled, and where
 it lands" below for why that separation matters.
 
-The eighth command re-signs the whole app ad-hoc, covering the two bundles the
+The eighth command, `scrub_paths.py`, removes this machine's folder paths from
+the app. The next command re-signs the whole app ad-hoc, covering the two bundles the
 sixth and seventh commands just added. Never skip this step once either bundle is
 in place: a real test found that a quarantined copy with a broken signature does
 not just show the usual Gatekeeper warning. It gets killed outright, with no
 recoverable dialog at all. See "The unsigned install experience" below for that
-test. The ninth command wraps the signed app into `dist/Nucleus Bench.dmg`, with
+test. The command after that imports the CDK packages and runs example figure scripts with the
+bundled Python. If it fails, do not build the `.dmg`. The last command wraps the signed app into `dist/Nucleus Bench.dmg`, with
 `hdiutil`, already part of every Mac.
 
 The result is `dist/Nucleus Bench.app`. Launch it the normal way: double
@@ -77,7 +81,8 @@ tool per platform, not one tool for every platform.
 - `app/web/`, `tools/nucleus-skills/`, `vendor/nucleus-platemap-plugin/`,
   and `plugins/` are read-only resources. They go inside the signed
   bundle's `Contents/Resources` folder.
-- `examples/` is bundled too, minus its regenerable `_build/` folder. That
+- `starter-examples/` is bundled as `examples/`. It is the clean test set, separate
+  from the working copies in `examples/`. That
   folder holds 146M of the 147M in `examples/20260925-dna-titration`. The
   real seed content is about 1MB. The app never writes to this bundled
   copy at runtime.

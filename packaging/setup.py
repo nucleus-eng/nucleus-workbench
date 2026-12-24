@@ -69,7 +69,23 @@ def _find_needed_dylibs(base_prefix: str) -> list[str]:
 _NEEDED_DYLIBS = _find_needed_dylibs(sys.base_prefix)
 
 
-def _tree(src: Path, dest_prefix: str, skip_dirnames: frozenset[str] = frozenset()) -> list[tuple[str, list[str]]]:
+def _git_ignored(path: Path) -> frozenset[str]:
+    """Absolute paths of the files under `path` that git ignores: local drafts,
+    pack snapshots and caches that must not ship to another machine.
+    """
+    out = subprocess.run(
+        ["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", str(path)],
+        cwd=REPO_ROOT, capture_output=True, text=True, check=True,
+    ).stdout
+    return frozenset(str(REPO_ROOT / name) for name in out.split("\0") if name)
+
+
+def _tree(
+    src: Path,
+    dest_prefix: str,
+    skip_dirnames: frozenset[str] = frozenset(),
+    skip_files: frozenset[str] = frozenset(),
+) -> list[tuple[str, list[str]]]:
     """A `data_files`-shaped list for everything under `src`, landing at
     `dest_prefix/<same relative path>` inside the bundle's Resources.
     Mirrors pywebview's own `tree()` helper (same reference template above),
@@ -80,6 +96,10 @@ def _tree(src: Path, dest_prefix: str, skip_dirnames: frozenset[str] = frozenset
     entries = []
     for root, dirnames, filenames in os.walk(src):
         dirnames[:] = [d for d in dirnames if d not in skip_dirnames]
+        filenames = [
+            f for f in filenames
+            if os.path.join(root, f) not in skip_files
+        ]
         if not filenames:
             continue
         rel = os.path.relpath(root, src)
@@ -93,7 +113,12 @@ DATA_FILES = (
     + _tree(REPO_ROOT / "tools" / "nucleus-skills", "tools/nucleus-skills")
     + _tree(REPO_ROOT / "vendor" / "nucleus-platemap-plugin", "vendor/nucleus-platemap-plugin")
     + _tree(REPO_ROOT / "plugins", "plugins")
-    + _tree(REPO_ROOT / "examples", "examples", skip_dirnames=frozenset({"_build"}))
+    + _tree(
+        REPO_ROOT / "starter-examples",
+        "examples",
+        skip_dirnames=frozenset({"_build", "_packs", ".ipynb_checkpoints"}),
+        skip_files=_git_ignored(REPO_ROOT / "starter-examples"),
+    )
     # Not build/cdk-bundle: py2app's own Mach-O rewrite step (macholib's
     # MachOStandalone) walks every compiled binary anywhere in the output,
     # data_files included, not just its own frameworks. It tried to rewrite
