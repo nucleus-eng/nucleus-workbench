@@ -1,0 +1,40 @@
+{
+  "manifest_version": "v0-draft",
+  "id": "e62a050e-d730-47e6-b49c-364fd6b784f8",
+  "version": 1,
+  "title": "Cytosol lifetime 3: pre-incubating each component alone",
+  "build_date": "2026-06-03",
+  "mode": "record",
+  "source": {
+    "kind": "starter-example",
+    "origin": "DevNote 'Characterizing the Limited Operational Lifetime of Cytosol Reactions', https://github.com/nucleus-eng/nucleus-devnote-archive-1/tree/main/devnotes/2026-yadav-cytosol-lifetime",
+    "license": "CC-BY-4.0",
+    "note": "platemap and instrument export copied from the DevNote (CC-BY-4.0); figures re-drawn by the scripts in figures/"
+  },
+  "files": {
+    "narrative": "experiment.md",
+    "platemap": "build/platemap.csv",
+    "measurements": [
+      "measurements/plate-reader-01.ref"
+    ],
+    "figures": [
+      "figures/kinetics.py",
+      "figures/kinetics.svg",
+      "figures/kinetics.json",
+      "figures/yield-vs-control.py",
+      "figures/yield-vs-control.svg",
+      "figures/yield-vs-control.json"
+    ]
+  },
+  "status": {
+    "platemap_recorded": true,
+    "measurements_linked": true,
+    "figures_generated": true,
+    "annotation_written": true
+  },
+  "open_items": [],
+  "resolved_items": [],
+  "projects": [
+    "Cytosol lifetime (demo)"
+  ]
+}

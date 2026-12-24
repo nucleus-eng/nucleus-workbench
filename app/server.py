@@ -174,7 +174,9 @@ def _ensure_data_root_seeded() -> None:
 
 _ensure_data_root_seeded()
 
-DEFAULT_CONTAINER = "examples/20260925-dna-titration"
+DEFAULT_CONTAINER = "examples/20260506-cytosol-lifetime-1-preincubation"
+if not (DATA_ROOT / DEFAULT_CONTAINER).is_dir() and (DATA_ROOT / "examples/20260925-dna-titration").is_dir():
+    DEFAULT_CONTAINER = "examples/20260925-dna-titration"  # an older data folder
 EXPERIMENTS_ROOT = DATA_ROOT / "experiments"
 EXAMPLES_ROOT = DATA_ROOT / "examples"
 CHECKER_SCRIPT = RESOURCES_ROOT / "tools/nucleus-skills/build-platemap/check-platemap.py"
@@ -1041,7 +1043,8 @@ def list_experiments() -> list[dict[str, Any]]:
                 "status_label": _experiment_status_label(child, manifest),
                 "wells_used": len(rows),
                 "measurements_count": len(files.get("measurements", [])),
-                "figures_count": len(files.get("figures", [])),
+                # One figure is a .py, an image and a .json, so count distinct names.
+                "figures_count": len({Path(f).stem for f in files.get("figures", [])}),
                 "projects": manifest.get("projects", []),
                 "readout": _experiment_readout(child, manifest),
             })

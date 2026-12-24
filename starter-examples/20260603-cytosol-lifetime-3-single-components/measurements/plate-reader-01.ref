@@ -1,0 +1,9 @@
+kind: measurement
+instrument: cytation3
+instrument_class: platereader
+read_type: kinetic-gfp-timecourse
+file:
+  path: 20260603-154318-cytation3-pure-timecourse-gfp-Cytosol-lifetime-test3-biotek.txt
+  sha256: 5a6a48acbc9b5d31cc40dc05ad3bf0625f81dca8a0f236f7c2029dce7cd67918
+platemap: ../build/platemap.csv
+note: the data file sits beside this pin, so the example runs on any machine.

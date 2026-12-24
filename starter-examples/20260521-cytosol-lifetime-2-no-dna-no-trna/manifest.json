@@ -1,0 +1,40 @@
+{
+  "manifest_version": "v0-draft",
+  "id": "0b70534c-727e-4d69-8f3f-d8c29caa0e0e",
+  "version": 1,
+  "title": "Cytosol lifetime 2: leaving out DNA and tRNA during pre-incubation",
+  "build_date": "2026-05-21",
+  "mode": "record",
+  "source": {
+    "kind": "starter-example",
+    "origin": "DevNote 'Characterizing the Limited Operational Lifetime of Cytosol Reactions', https://github.com/nucleus-eng/nucleus-devnote-archive-1/tree/main/devnotes/2026-yadav-cytosol-lifetime",
+    "license": "CC-BY-4.0",
+    "note": "platemap and instrument export copied from the DevNote (CC-BY-4.0); figures re-drawn by the scripts in figures/"
+  },
+  "files": {
+    "narrative": "experiment.md",
+    "platemap": "build/platemap.csv",
+    "measurements": [
+      "measurements/plate-reader-01.ref"
+    ],
+    "figures": [
+      "figures/kinetics.py",
+      "figures/kinetics.svg",
+      "figures/kinetics.json",
+      "figures/yield-vs-control.py",
+      "figures/yield-vs-control.svg",
+      "figures/yield-vs-control.json"
+    ]
+  },
+  "status": {
+    "platemap_recorded": true,
+    "measurements_linked": true,
+    "figures_generated": true,
+    "annotation_written": true
+  },
+  "open_items": [],
+  "resolved_items": [],
+  "projects": [
+    "Cytosol lifetime (demo)"
+  ]
+}

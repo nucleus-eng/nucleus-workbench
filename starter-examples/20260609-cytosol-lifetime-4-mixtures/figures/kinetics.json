@@ -1,0 +1,21 @@
+{
+  "label": "kinetics",
+  "caption": "GFP fluorescence over time for each pre-incubated mixture.",
+  "code": "figures/kinetics.py",
+  "cdk_version": "0.6.2",
+  "data": {
+    "measurement": "measurements/plate-reader-01.ref",
+    "sha256": "d7a5f2ef19406d68d6a33badf4d676719942b5d33fa984efedc3f03ce092f0cf"
+  },
+  "platemap": {
+    "path": "build/platemap.csv",
+    "sha256": "583016d7596929dea7717d219a97b83ddd95f719b8d3c27113e8b19598ea9448"
+  },
+  "conditions_shown": [
+    "Cytosol Control",
+    "Smix + Pmix incubation -2 hrs",
+    "Smix + Ribo  incubation -2 hrs",
+    "Pmix + Ribo  incubation -2 hrs",
+    "Smix + Pmix + Ribo  incubation -2 hrs"
+  ]
+}

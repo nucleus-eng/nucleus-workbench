@@ -1,0 +1,10 @@
+Date,Experiment,Well,Name,Type,PMix ID,[PMix] (mg/mL),Ribosome ID,[Ribosome] (uM),SMix ID,tRNA ID,[tRNA] (ug/uL),DNA ID,[DNA] (nM),[Mg-Ace] (mM),[CP] (mM),[polyP] (mM),[PPK2] (uM),[PEG] (%),PMix Vol (uL),Ribosome Vol (uL),SMix Vol (uL),tRNA Vol (uL),DNA Vol (uL),RNase Inhib Vol (uL),CP Vol (uL),PPK Vol (uL),polyP Vol (uL),Mg-Ace Vol (uL),PEG Vol (uL),Water vol (uL),Rxn Volume (uL)
+20260521,Cytosol-Lifetime-Test-R2,B2,No Incubation,Sample,AR-975,15,AR-905,10,AR-895,AR-1080,35,AR-1028,60,,,,,,1.2,1.8,3,1,0.5,0.5,,,,,,2,10
+20260521,Cytosol-Lifetime-Test-R2,B4,No Incubation,Sample,AR-975,15,AR-905,10,AR-895,AR-1080,35,AR-1028,60,,,,,,1.2,1.8,3,1,0.5,0.5,,,,,,2,10
+20260521,Cytosol-Lifetime-Test-R2,B6,No Incubation,Sample,AR-975,15,AR-905,10,AR-895,AR-1080,35,AR-1028,60,,,,,,1.2,1.8,3,1,0.5,0.5,,,,,,2,10
+20260521,Cytosol-Lifetime-Test-R2,D2,2 hr incubation w/o DNA and tRNA,Sample,AR-975,15,AR-905,10,AR-895,AR-1080,35,AR-1028,60,,,,,,1.2,1.8,3,1,0.5,0.5,,,,,,2,10
+20260521,Cytosol-Lifetime-Test-R2,D4,2 hr incubation w/o DNA and tRNA,Sample,AR-975,15,AR-905,10,AR-895,AR-1080,35,AR-1028,60,,,,,,1.2,1.8,3,1,0.5,0.5,,,,,,2,10
+20260521,Cytosol-Lifetime-Test-R2,D6,2 hr incubation w/o DNA and tRNA,Sample,AR-975,15,AR-905,10,AR-895,AR-1080,35,AR-1028,60,,,,,,1.2,1.8,3,1,0.5,0.5,,,,,,2,10
+20260521,Cytosol-Lifetime-Test-R2,F2,1 uM Fluorescein,Standard,,,,,,,,,,,,,,,,,,,,,,,,,,,10
+20260521,Cytosol-Lifetime-Test-R2,F4,1 uM Fluorescein,Standard,,,,,,,,,,,,,,,,,,,,,,,,,,,10
+20260521,Cytosol-Lifetime-Test-R2,F6,1 uM Fluorescein,Standard,,,,,,,,,,,,,,,,,,,,,,,,,,,10

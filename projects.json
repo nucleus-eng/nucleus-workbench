@@ -1,7 +1,38 @@
 [
   {
-    "name": "project-1",
-    "color": "#2563eb"
+    "name": "Cytosol lifetime (demo)",
+    "color": "#2563eb",
+    "goal": "Find out why Cytosol (PURE) cell-free reactions stop making protein after a limited time at 37 \u00b0C. The four experiments test whether components decay alone or only together.",
+    "conclusions": [
+      {
+        "id": "c1",
+        "text": "Pre-incubating the full mix at 37 \u00b0C without DNA lowers the later yield in proportion to the wait, to about 13% of control after 120 minutes.",
+        "experiment_id": "f89423b1-606e-416f-9b83-ebee70155a6d"
+      },
+      {
+        "id": "c2",
+        "text": "Leaving out tRNA and DNA during the wait does not rescue the yield (about 19% of control), so tRNA charging is not the main drain.",
+        "experiment_id": "0b70534c-727e-4d69-8f3f-d8c29caa0e0e"
+      },
+      {
+        "id": "c3",
+        "text": "Each component is stable alone for 2 hours at 37 \u00b0C. Only the DNA loses activity, probably to contaminating DNases.",
+        "experiment_id": "e62a050e-d730-47e6-b49c-364fd6b784f8"
+      },
+      {
+        "id": "c4",
+        "text": "The loss needs SMix, PMix and ribosomes together (about 9% of control), not any single part or pair.",
+        "experiment_id": "9f7a6308-3afa-4608-bb42-6e4440e9d6c0"
+      }
+    ],
+    "sequences": [
+      {
+        "id": "popen-degfp",
+        "name": "pOpen-deGFP",
+        "filename": "pOpen-deGFP.gbk",
+        "source": "https://github.com/nucleus-eng/DNA/blob/main/reporters/pOpen-deGFP.gbk"
+      }
+    ]
   },
   {
     "name": "Demo project",

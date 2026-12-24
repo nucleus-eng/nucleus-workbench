@@ -1,0 +1,18 @@
+{
+  "label": "kinetics",
+  "caption": "GFP fluorescence over time, untreated against 2 hours without DNA and tRNA.",
+  "code": "figures/kinetics.py",
+  "cdk_version": "0.6.2",
+  "data": {
+    "measurement": "measurements/plate-reader-01.ref",
+    "sha256": "deb1e04db1d7fb740ed4d06655d368a5d9c64e1dcebf228b6b8b0ec3e3c5f551"
+  },
+  "platemap": {
+    "path": "build/platemap.csv",
+    "sha256": "41161243865daf7c9b612cf0facf30e509eafd49ae3db1f5a0b9357377a8fd47"
+  },
+  "conditions_shown": [
+    "No Incubation",
+    "2 hr incubation w/o DNA and tRNA"
+  ]
+}

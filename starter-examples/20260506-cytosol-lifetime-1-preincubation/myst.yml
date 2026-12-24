@@ -1,0 +1,11 @@
+version: 1
+project:
+  id: f89423b1-606e-416f-9b83-ebee70155a6d
+  title: 'Cytosol lifetime 1: pre-incubating the full reaction at 37 °C'
+  date: '2026-05-06'
+  toc:
+    - file: experiment.md
+  plugins:
+    - ../../plugins/platemap/platemap.mjs
+site:
+  template: https://github.com/jupyter-book/myst-theme/releases/download/myst-to-react%401.4.1/article-theme.zip
