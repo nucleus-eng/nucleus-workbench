@@ -831,6 +831,7 @@
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
     padding: 22px; width: 420px; box-shadow: var(--shadow-md);
     display: flex; flex-direction: column; gap: 10px;
+    max-height: calc(100vh - 32px); overflow-y: auto;
   }
   #settings-panel h2 {
     font-size: 14px; font-weight: 650; text-transform: none; letter-spacing: normal;
@@ -895,6 +896,13 @@
     display: none; align-items: center; justify-content: center;
   }
   #onboarding-overlay.open { display: flex; }
+  /* After the welcome card, the card moves to a corner and the dimming
+     lifts, so the screen it describes can be seen behind it. */
+  #onboarding-overlay.docked {
+    background: rgba(10, 10, 9, 0.12); align-items: flex-end; justify-content: flex-end; padding: 20px;
+  }
+  #onboarding-overlay.docked #onboarding-panel { width: 360px; }
+  body.touring #settings-overlay { justify-content: flex-start; padding-left: 24px; }
   #onboarding-panel {
     background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
     padding: 26px; width: 440px; box-shadow: var(--shadow-md);
@@ -904,7 +912,7 @@
     font-size: 16px; font-weight: 650; text-transform: none; letter-spacing: normal;
     margin: 0; color: var(--ink);
   }
-  #onboarding-body { font-size: 13.5px; line-height: 1.6; color: var(--ink-secondary); min-height: 90px; }
+  #onboarding-body { white-space: pre-line; font-size: 13.5px; line-height: 1.6; color: var(--ink-secondary); min-height: 90px; }
   #onboarding-dots { display: flex; gap: 6px; justify-content: center; }
   .onboarding-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border-strong); }
   .onboarding-dot.active { background: var(--accent); }
