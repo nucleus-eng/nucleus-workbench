@@ -10,7 +10,9 @@ Run with:
 """
 import asyncio
 import socket
+import sys
 import threading
+from pathlib import Path
 
 import uvicorn
 import webview
@@ -49,6 +51,29 @@ class Api:
         return result[0] if result else None
 
 
+ICON_PATH = Path(__file__).resolve().parent.parent / "packaging" / "icon" / "nucleus-bench-1024.png"
+
+
+def _set_dock_icon() -> None:
+    """A launch from source runs inside the Python interpreter, so macOS shows
+    Python's own icon in the Dock. A packaged app gets its icon from its bundle
+    instead, so this only runs from source. It also names the app in the menu bar."""
+    if sys.platform != "darwin" or getattr(sys, "frozen", False) or not ICON_PATH.is_file():
+        return
+    try:
+        from AppKit import NSApplication, NSBundle, NSImage
+
+        # The menu bar names the app after the running program, "python".
+        info = NSBundle.mainBundle().infoDictionary()
+        if info is not None:
+            info["CFBundleName"] = "Nucleus Bench"
+        image = NSImage.alloc().initWithContentsOfFile_(str(ICON_PATH))
+        if image is not None:
+            NSApplication.sharedApplication().setApplicationIconImage_(image)
+    except Exception:
+        pass  # a missing icon must never stop the app from starting
+
+
 def main() -> None:
     port = _free_port()
     _serve(port)
@@ -63,7 +88,7 @@ def main() -> None:
         # in the window can be selected or copied, chat replies included.
         text_select=True,
     )
-    webview.start()
+    webview.start(_set_dock_icon)
 
 
 if __name__ == "__main__":
