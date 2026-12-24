@@ -1284,11 +1284,11 @@ async function main() {
     );
   }
 
-  writeChatForm.addEventListener("submit", (event) => {
+  writeChatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const text = writeChatInput.value.trim();
     if (!text) return;
-    if (!writeWs || writeWs.readyState !== WebSocket.OPEN) {
+    if (!(await chatSocketReady(connectWriteChat, () => writeWs))) {
       appendWriteChatMsg("error", "Not connected. Add an Anthropic API key in Settings (the ··· menu), then try again.");
       return;
     }
@@ -1386,6 +1386,64 @@ async function main() {
 
   let analyzeWs = null;
   let analyzeAssistantTurnDiv = null;
+  // The saved figures, as last loaded, and the figure the chat was asked to
+  // change (the one open in the editor when a message was sent).
+  let analyzeKept = [];
+  let chatTargetName = null;
+  const analyzeKeepNewBtn = document.getElementById("analyze-keep-new-btn");
+  const analyzeVersionsRow = document.getElementById("analyze-versions");
+
+  function keptFigureNamed(name) {
+    return analyzeKept.find((f) => f.output_name === name && f.kind !== "microscopy");
+  }
+
+  // The name of the figure the editor is on, saved or not.
+  function openFigureName() {
+    if (editorText == null) return null;
+    return editorEntry === "pending" ? pendingMeta.output_name : currentDraft?.output_name ?? null;
+  }
+
+  // Plain words for what the editor holds, shown under "Draft figure".
+  function describeDraft(draft) {
+    const saved = keptFigureNamed(draft.output_name);
+    if (draft.kept_as) return `Saved as ${draft.kept_as}${saved ? ` (v${saved.version})` : ""}`;
+    if (saved) return `Edit of ${draft.output_name}, saved as v${saved.version}. Keep saves v${saved.version + 1}.`;
+    return `New figure ${draft.output_name}. Not saved yet.`;
+  }
+
+  // Earlier versions of the saved figure being edited, each one opens its
+  // script in the editor.
+  function renderVersionsRow() {
+    analyzeVersionsRow.innerHTML = "";
+    const name = openFigureName();
+    const saved = name && keptFigureNamed(name);
+    if (!saved || !saved.earlier_versions?.length) return;
+    const label = document.createElement("span");
+    label.textContent = "Earlier versions:";
+    analyzeVersionsRow.appendChild(label);
+    for (const v of saved.earlier_versions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = `v${v.version}`;
+      btn.title = `Open version ${v.version} of ${name} in the editor`;
+      btn.addEventListener("click", async () => {
+        if (!(await mayDiscardEdits())) return;
+        try {
+          const res = await fetch(containerUrl(v.py));
+          if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+          enterCodeEditSession(
+            await res.text(),
+            { output_name: name, caption: saved.caption || "", conditions_shown: saved.conditions_shown || [] },
+            `Viewing v${v.version} of ${name}. Run it, then Keep saves it as v${saved.version + 1}.`,
+            v.image
+          );
+        } catch (err) {
+          analyzeStatus.textContent = `Could not open that version: ${err.message}`;
+        }
+      });
+      analyzeVersionsRow.appendChild(btn);
+    }
+  }
   let analyzeExperimentId = null;
   let analyzeManifestVersion = null;
   let analyzeMode = null;
@@ -1426,6 +1484,7 @@ async function main() {
   // always visible side by side rather than toggled: see the editorEntry
   // comment above for why the figure shown here isn't always currentDraft's.
   function renderAnalyzeFigure() {
+    renderVersionsRow();
     analyzeFigurePane.innerHTML = "";
     analyzeEnlargeBtn.disabled = true;
     const svg = editorEntry === "pending" ? pendingPreviewSvg : currentDraft ? currentDraft.svg : null;
@@ -1495,7 +1554,10 @@ async function main() {
     pendingMeta = currentDraft;
     pendingPreviewSvg = currentDraft.svg;
     editorEntry = "pending";
-    analyzeDraftSubtitle.textContent = "Script edited, not run yet";
+    const savedFigure = keptFigureNamed(pendingMeta.output_name);
+    analyzeDraftSubtitle.textContent = savedFigure
+      ? `Editing ${savedFigure.output_name} (saved v${savedFigure.version}). Script edited, not run yet.`
+      : "Script edited, not run yet";
     updateKeepButtonState();
   }
 
@@ -1526,6 +1588,13 @@ async function main() {
     // figure is already kept, so either needs a successful Run first.
     analyzeKeepBtn.disabled =
       editorEntry === "pending" || !currentDraft || !!(currentDraft && currentDraft.kept_as);
+    // A draft that changes a saved figure saves as its next version, or as a
+    // separate figure if the scientist prefers.
+    const saved = currentDraft && !currentDraft.kept_as && editorEntry !== "pending"
+      ? keptFigureNamed(currentDraft.output_name)
+      : null;
+    analyzeKeepBtn.textContent = saved ? `Save as v${saved.version + 1}` : "Keep figure";
+    analyzeKeepNewBtn.hidden = !saved;
   }
 
   function renderAnalyzeRecord() {
@@ -1643,7 +1712,7 @@ async function main() {
                 caption: fig.caption || "",
                 conditions_shown: fig.conditions_shown || [],
               },
-              `Editing ${fig.output_name}`,
+              `Editing saved figure ${fig.output_name} (v${fig.version}). Run to preview a change.`,
               fig.image
             );
           } catch (err) {
@@ -1658,6 +1727,13 @@ async function main() {
       const label = document.createElement("div");
       label.className = "analyze-kept-card-label";
       label.textContent = fig.output_name;
+      if (fig.kind !== "microscopy" && fig.version > 1) {
+        const tag = document.createElement("span");
+        tag.className = "version-tag";
+        tag.textContent = `v${fig.version}`;
+        tag.title = `Version ${fig.version}. ${fig.earlier_versions.length} earlier version${fig.earlier_versions.length === 1 ? "" : "s"} kept.`;
+        label.appendChild(tag);
+      }
       const removeBtn = document.createElement("button");
       removeBtn.className = "btn btn-sm btn-quiet";
       removeBtn.type = "button";
@@ -1806,7 +1882,7 @@ async function main() {
   const analyzeDiscardAllBtn = document.getElementById("analyze-discard-all-btn");
   analyzeDiscardAllBtn.addEventListener("click", () => discardDrafts(null));
 
-  async function keepDraftEntry(entry, triggerBtn) {
+  async function keepDraftEntry(entry, triggerBtn, nameOverride = null) {
     if (triggerBtn) triggerBtn.disabled = true;
     analyzeStatus.textContent = "Keeping…";
     try {
@@ -1816,7 +1892,7 @@ async function main() {
         body: JSON.stringify({
           container: CONTAINER,
           entry: entry.entry,
-          output_name: entry.output_name,
+          output_name: nameOverride || entry.output_name,
           caption: entry.caption,
         }),
       });
@@ -1922,10 +1998,11 @@ async function main() {
     box.appendChild(add);
   }
 
-  async function loadAnalyzeState() {
+  async function loadAnalyzeState(opts = {}) {
     analyzeStatus.textContent = "Loading…";
     try {
       const state = await api(`/api/analyze?container=${encodeURIComponent(CONTAINER)}`);
+      analyzeKept = state.kept || [];
       analyzeExperimentId = state.id;
       analyzeManifestVersion = state.manifest_version;
       analyzeMode = state.mode;
@@ -1943,6 +2020,15 @@ async function main() {
       currentDraft =
         (selectedEntry != null && history.find((h) => h.entry === selectedEntry)) ||
         (history.length ? history[history.length - 1] : null);
+      // A draft the assistant just wrote for the figure that was open takes
+      // the editor's place: it is that figure's next edit, not a new figure.
+      const latestDraft = history.length ? history[history.length - 1] : null;
+      const adopted = hasNewDraft && opts.adoptFor && latestDraft && latestDraft.output_name === opts.adoptFor;
+      if (adopted) {
+        editorEntry = null;
+        editorDirty = false;
+        pendingPreviewSvg = null;
+      }
       // A pending, not-yet-run edit session (New analysis, or a reopened
       // kept figure) owns the editor until it is run -- any other reload
       // (a fresh chat-written draft, a Keep) refreshes the editor from the
@@ -1967,18 +2053,17 @@ async function main() {
       // status -- leave it alone rather than stomping it with "Kept as X"
       // for some other entry entirely.
       if (editorEntry !== "pending") {
-        analyzeDraftSubtitle.textContent = currentDraft
-          ? (currentDraft.kept_as ? `Kept as ${currentDraft.kept_as}` : "Not saved yet")
-          : "";
+        analyzeDraftSubtitle.textContent = currentDraft ? describeDraft(currentDraft) : "";
       }
       renderAnalyzeFigure();
       renderAnalyzeCodeEditor();
       renderAnalyzeRecord();
       renderAnalyzeHistory(history);
       renderAnalyzeKept(state.kept);
-      analyzeStatus.textContent =
-        hasNewDraft && editorDirty
-          ? "A new draft is ready under Figures. Your unrun edits are still in the editor."
+      analyzeStatus.textContent = adopted
+        ? `The assistant changed ${opts.adoptFor}. It is not saved until you save it.`
+        : hasNewDraft && editorEntry === "pending"
+          ? `The assistant made a new figure${latestDraft ? `, ${latestDraft.output_name}` : ""}. The script you have open is unchanged. The new one is under Figures.`
           : "";
     } catch (err) {
       analyzeStatus.textContent = `Could not load: ${err.message}`;
@@ -2368,7 +2453,9 @@ async function main() {
       } else if (msg.type === "done") {
         analyzeAssistantTurnDiv = null;
         analyzeChatSend.disabled = false;
-        loadAnalyzeState();
+        const adoptFor = chatTargetName;
+        chatTargetName = null;
+        loadAnalyzeState({ adoptFor });
       } else if (msg.type === "error") {
         appendAnalyzeChatMsg("error", msg.message);
         analyzeChatSend.disabled = false;
@@ -2386,18 +2473,33 @@ async function main() {
     connectAnalyzeChat();
   });
 
-  analyzeChatForm.addEventListener("submit", (event) => {
+  analyzeChatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const text = analyzeChatInput.value.trim();
     if (!text) return;
-    if (!analyzeWs || analyzeWs.readyState !== WebSocket.OPEN) {
+    if (!(await chatSocketReady(connectAnalyzeChat, () => analyzeWs))) {
       appendAnalyzeChatMsg("error", "Not connected. Add an Anthropic API key in Settings (the ··· menu), then try again.");
       return;
     }
     appendAnalyzeChatMsg("user", text);
     analyzeChatInput.value = "";
     analyzeChatSend.disabled = true;
-    analyzeWs.send(text);
+    // Tell the assistant which figure is open, with the script as it is in
+    // the editor right now, so "make it red" changes that script.
+    const openName = analyzeScreen.dataset.mode === "platereader" ? openFigureName() : null;
+    chatTargetName = openName;
+    analyzeWs.send(
+      openName
+        ? JSON.stringify({
+            text,
+            editing: {
+              name: openName,
+              script: editor.getValue(),
+              saved_version: keptFigureNamed(openName)?.version ?? null,
+            },
+          })
+        : text
+    );
   });
 
   // Shared by New analysis and "reopen a kept figure": both land on the same
@@ -2430,7 +2532,7 @@ async function main() {
       enterCodeEditSession(
         result.script,
         { output_name: "analysis", caption: "", conditions_shown: [] },
-        "Not run yet"
+        "New figure, not run yet"
       );
     } catch (err) {
       analyzeStatus.textContent = `Could not load a starting script: ${err.message}`;
@@ -2504,9 +2606,7 @@ async function main() {
       // subtitle this pending session already had ("Not run yet", "Editing
       // X"), which is still accurate -- nothing new was actually saved.
       if (madeFigure && currentDraft) {
-        analyzeDraftSubtitle.textContent = currentDraft.kept_as
-          ? `Kept as ${currentDraft.kept_as}`
-          : "Not saved yet";
+        analyzeDraftSubtitle.textContent = describeDraft(currentDraft);
       } else if (result.ok) {
         analyzeDraftSubtitle.textContent = "Ran, no figure to save";
       }
@@ -2522,6 +2622,22 @@ async function main() {
       analyzeRunBtn.textContent = runLabel;
       analyzeRunBtn.disabled = false;
     }
+  });
+
+  analyzeKeepNewBtn.addEventListener("click", () => {
+    if (!currentDraft) return;
+    const captionInput = document.getElementById("analyze-caption-input");
+    let name = `${currentDraft.output_name}-copy`;
+    for (let n = 2; keptFigureNamed(name); n += 1) name = `${currentDraft.output_name}-copy-${n}`;
+    keepDraftEntry(
+      {
+        entry: currentDraft.entry,
+        output_name: currentDraft.output_name,
+        caption: captionInput ? captionInput.value : currentDraft.caption,
+      },
+      analyzeKeepNewBtn,
+      name
+    );
   });
 
   analyzeKeepBtn.addEventListener("click", () => {
@@ -3298,6 +3414,24 @@ async function main() {
     settingsRemoveBtn.style.display = status.source === "stored" ? "" : "none";
   }
 
+  // The Write and Analyze chats connect when their screen opens, so a key
+  // saved afterwards, or a click that beat the credential check, left them
+  // unconnected with no way to retry. Sending connects them on demand.
+  async function chatSocketReady(connect, getWs) {
+    if (!anthropicConfigured) await refreshCredentialStatus();
+    if (!anthropicConfigured) return false;
+    connect();
+    const socket = getWs();
+    if (!socket) return false;
+    if (socket.readyState === WebSocket.OPEN) return true;
+    if (socket.readyState !== WebSocket.CONNECTING) return false;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), 8000);
+      socket.addEventListener("open", () => { clearTimeout(timer); resolve(true); }, { once: true });
+      socket.addEventListener("close", () => { clearTimeout(timer); resolve(false); }, { once: true });
+    });
+  }
+
   async function refreshCredentialStatus() {
     const status = await api("/api/settings/anthropic-key").catch(
       () => ({ configured: false, source: null, masked: null })
@@ -3693,11 +3827,11 @@ async function main() {
     ws.addEventListener("error", () => appendChatMsg("error", "Chat connection failed."));
   }
 
-  chatForm.addEventListener("submit", (event) => {
+  chatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const text = chatInput.value.trim();
     if (!text) return;
-    if (!ws || ws.readyState !== WebSocket.OPEN) {
+    if (!(await chatSocketReady(connectDesignChat, () => ws))) {
       appendChatMsg("error", "Not connected. Add an Anthropic API key in Settings (the ··· menu), then try again.");
       return;
     }

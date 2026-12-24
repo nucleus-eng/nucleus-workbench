@@ -2254,6 +2254,68 @@ def _portable_script(script: str, container_dir: Path) -> str:
     return re.sub(hardcoded, "Path(__file__).resolve().parent.parent", script)
 
 
+_FIGURE_EXTENSIONS = ("py", "svg", "png", "json")
+
+
+def _figure_version(figures_dir: Path, name: str) -> int:
+    """0 when no figure of this name is saved, else its current version. A
+    figure saved before versions existed counts as version 1."""
+    json_path = figures_dir / f"{name}.json"
+    if not json_path.is_file():
+        return 0
+    try:
+        return int(json.loads(json_path.read_text(encoding="utf-8")).get("version", 1))
+    except (ValueError, TypeError):
+        return 1
+
+
+def _archive_figure_version(figures_dir: Path, name: str, version: int) -> list[str]:
+    """Copies the saved files of version `version` into figures/_history/<name>/
+    as v<version>.<ext>. Returns the extensions copied."""
+    history = figures_dir / "_history" / name
+    history.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for ext in _FIGURE_EXTENSIONS:
+        source = figures_dir / f"{name}.{ext}"
+        if source.is_file():
+            shutil.copy2(source, history / f"v{version}.{ext}")
+            copied.append(ext)
+    return copied
+
+
+def _restore_figure_version(figures_dir: Path, name: str, version: int, copied: list[str]) -> None:
+    if not version:
+        return
+    history = figures_dir / "_history" / name
+    for ext in copied:
+        shutil.copy2(history / f"v{version}.{ext}", figures_dir / f"{name}.{ext}")
+        (history / f"v{version}.{ext}").unlink(missing_ok=True)
+    try:
+        history.rmdir()
+    except OSError:
+        pass
+
+
+def _figure_versions(figures_dir: Path, name: str) -> list[dict[str, Any]]:
+    """Earlier versions of a saved figure, newest first."""
+    history = figures_dir / "_history" / name
+    if not history.is_dir():
+        return []
+    found = []
+    for script in history.glob("v*.py"):
+        match = re.fullmatch(r"v(\d+)", script.stem)
+        if not match:
+            continue
+        number = int(match.group(1))
+        image = next(
+            (f"figures/_history/{name}/v{number}.{ext}" for ext in ("svg", "png")
+             if (history / f"v{number}.{ext}").is_file()),
+            None,
+        )
+        found.append({"version": number, "py": f"figures/_history/{name}/v{number}.py", "image": image})
+    return sorted(found, key=lambda v: -v["version"])
+
+
 def run_cdk_script(
     container: str, script: str, output_name: str, caption: str, conditions_shown: list[str]
 ) -> dict[str, Any]:
@@ -2265,11 +2327,18 @@ def run_cdk_script(
     # the same way a slug does elsewhere in this file.
     safe_name = re.sub(r"[^A-Za-z0-9_-]", "-", output_name).strip("-") or "fig-untitled"
     script_path = figures_dir / f"{safe_name}.py"
-    script_path.write_text(_portable_script(script, container_dir), encoding="utf-8")
     svg_path = figures_dir / f"{safe_name}.svg"
 
+    # Saving over a figure that already exists makes a new version: the
+    # current files move to figures/_history/<name>/v<N>.* first. If the run
+    # fails, they are put back, so a broken script costs nothing.
+    previous_version = _figure_version(figures_dir, safe_name)
+    archived = _archive_figure_version(figures_dir, safe_name, previous_version) if previous_version else []
+
+    script_path.write_text(_portable_script(script, container_dir), encoding="utf-8")
     run_result = _run_cdk_script_file(script_path, container_dir, svg_path)
     if not run_result["ok"]:
+        _restore_figure_version(figures_dir, safe_name, previous_version, archived)
         return run_result
     has_png = _render_png_sibling(script_path, container_dir, svg_path)
 
@@ -2287,6 +2356,7 @@ def run_cdk_script(
             "sha256": _sha256_file(container_dir / "build" / "platemap.csv"),
         },
         "conditions_shown": conditions_shown,
+        "version": previous_version + 1,
     }
     json_path = figures_dir / f"{safe_name}.json"
     json_path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
@@ -2638,6 +2708,8 @@ def get_analyze_state(container: str) -> dict[str, Any]:
                 "source": record.get("source"),
                 "colors": record.get("colors"),
                 "contrast_limits": record.get("contrast_limits"),
+                "version": record.get("version", 1),
+                "earlier_versions": _figure_versions(figures_dir, stem),
             })
 
     return {
@@ -2896,6 +2968,10 @@ def remove_kept_figure(container: str, output_name: str) -> dict[str, Any]:
     target.mkdir(parents=True)
     for name in found:
         shutil.move(figures_dir / name, target / name)
+    # Earlier versions go with it, so removing a figure also undoes its history.
+    history_dir = figures_dir / "_history" / output_name
+    if history_dir.is_dir():
+        shutil.move(str(history_dir), str(target / "_history"))
 
     manifest = _read_manifest(container_dir)
     if manifest is not None:
@@ -3108,6 +3184,11 @@ ANALYZE_SYSTEM_PROMPT = (
     "an earlier draft after a later one, and keep more than one from the same back-and-forth. "
     "None of them are saved permanently on their own. The scientist decides which ones to keep, "
     "by clicking Keep figure on each one they want; you have no tool for that yourself. "
+    "Some messages start with a note that the scientist has a figure open in the editor, with "
+    "its current script. When it does, a request such as a change of color, labels or "
+    "conditions is a change to THAT script: edit it and call run_cdk_draft with the same "
+    "output_name, so the result replaces what they are editing. Use a different output_name "
+    "only when they ask for a different or an additional figure, and say so in your reply. "
     + CDK_API_GUIDANCE
 )
 
@@ -4094,6 +4175,34 @@ async def write_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER
         pass
 
 
+def _with_open_figure(raw: str) -> str:
+    """The Analyze chat sends either plain text or JSON {"text", "editing"},
+    where "editing" names the figure open in the editor and carries its
+    current script (with any edits not yet run). The assistant gets that as a
+    note ahead of the message, so a request to change the plot changes this
+    script instead of starting a new, unrelated one."""
+    if not raw.startswith("{"):
+        return raw
+    try:
+        message = json.loads(raw)
+        text = str(message["text"])
+    except (ValueError, KeyError, TypeError):
+        return raw
+    editing = message.get("editing")
+    if not isinstance(editing, dict) or not editing.get("script"):
+        return text
+    name = str(editing.get("name", ""))
+    saved = editing.get("saved_version")
+    state = f"saved as version {saved}" if saved else "not saved yet"
+    return (
+        f"[The scientist has the figure \"{name}\" open in the editor ({state}). "
+        f"Its current script, including any edits they have not run:\n```python\n"
+        f"{editing['script']}\n```\n"
+        f"Unless they ask for a different or additional figure, change this script and call "
+        f"run_cdk_draft with output_name \"{name}\".]\n\n{text}"
+    )
+
+
 @app.websocket("/ws/analyze-chat")
 async def analyze_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAINER) -> None:
     await websocket.accept()
@@ -4107,7 +4216,7 @@ async def analyze_chat_ws(websocket: WebSocket, container: str = DEFAULT_CONTAIN
 
     try:
         while True:
-            user_text = await websocket.receive_text()
+            user_text = _with_open_figure(await websocket.receive_text())
             if get_spend_status()["exceeded"]:
                 await websocket.send_json({"type": "error", "message": SPEND_CAP_MESSAGE})
                 continue
