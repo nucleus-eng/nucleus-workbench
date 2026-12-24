@@ -1,0 +1,11 @@
+version: 1
+project:
+  id: e62a050e-d730-47e6-b49c-364fd6b784f8
+  title: 'Cytosol lifetime 3: pre-incubating each component alone'
+  date: '2026-06-03'
+  toc:
+    - file: experiment.md
+  plugins:
+    - ../../plugins/platemap/platemap.mjs
+site:
+  template: https://github.com/jupyter-book/myst-theme/releases/download/myst-to-react%401.4.1/article-theme.zip

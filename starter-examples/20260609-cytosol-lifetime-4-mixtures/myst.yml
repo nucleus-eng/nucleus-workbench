@@ -1,0 +1,11 @@
+version: 1
+project:
+  id: 9f7a6308-3afa-4608-bb42-6e4440e9d6c0
+  title: 'Cytosol lifetime 4: pre-incubating pairs and the triple mix'
+  date: '2026-06-09'
+  toc:
+    - file: experiment.md
+  plugins:
+    - ../../plugins/platemap/platemap.mjs
+site:
+  template: https://github.com/jupyter-book/myst-theme/releases/download/myst-to-react%401.4.1/article-theme.zip

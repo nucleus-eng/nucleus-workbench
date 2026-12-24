@@ -1,0 +1,11 @@
+version: 1
+project:
+  id: 0b70534c-727e-4d69-8f3f-d8c29caa0e0e
+  title: 'Cytosol lifetime 2: leaving out DNA and tRNA during pre-incubation'
+  date: '2026-05-21'
+  toc:
+    - file: experiment.md
+  plugins:
+    - ../../plugins/platemap/platemap.mjs
+site:
+  template: https://github.com/jupyter-book/myst-theme/releases/download/myst-to-react%401.4.1/article-theme.zip

@@ -1,0 +1,23 @@
+{
+  "label": "yield-vs-control",
+  "caption": "GFP yield at the last read, as a percent of the control built from fresh parts. Dots are single wells.",
+  "code": "figures/yield-vs-control.py",
+  "cdk_version": "0.6.2",
+  "data": {
+    "measurement": "measurements/plate-reader-01.ref",
+    "sha256": "5a6a48acbc9b5d31cc40dc05ad3bf0625f81dca8a0f236f7c2029dce7cd67918"
+  },
+  "platemap": {
+    "path": "build/platemap.csv",
+    "sha256": "04cc7cc2ec574b87de9b9784980f6add048312954fab07925068b91aa9835a42"
+  },
+  "conditions_shown": [
+    "Cytosol Control",
+    "Smix incubation -2 hrs",
+    "Pmix incubation -2 hrs",
+    "Ribo incubation -2 hrs",
+    "tRNA incubation -2 hrs",
+    "RIM incubation -2 hrs",
+    "DNA incubation -2 hrs"
+  ]
+}

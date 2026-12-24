@@ -406,11 +406,19 @@
   }
   .project-home-empty { font-size: 13px; color: var(--ink-muted); }
   #project-home-add-row { display: flex; gap: 8px; align-items: center; margin-top: 14px; }
-  #project-home-add-select {
-    max-width: 280px; font: inherit; font-size: 12px; padding: 6px 8px;
-    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
-    background: var(--surface); color: inherit;
+  #project-add-popover {
+    position: fixed; z-index: 30; background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius-md); box-shadow: var(--shadow-md); padding: 6px;
+    min-width: 280px; max-width: 420px; max-height: 320px; overflow-y: auto;
+    display: none; flex-direction: column; gap: 2px;
   }
+  #project-add-popover.open { display: flex; }
+  #project-add-popover button {
+    text-align: left; font: inherit; font-size: 13px; padding: 7px 10px; border: none;
+    border-radius: var(--radius-sm); background: transparent; color: inherit; cursor: pointer;
+  }
+  #project-add-popover button:hover { background: var(--surface-hover); }
+  #project-add-popover .add-empty { font-size: 12px; color: var(--ink-muted); padding: 6px 10px; }
   .project-notes-label {
     font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
     color: var(--ink-muted); margin: 14px 0 4px;
@@ -539,6 +547,14 @@
     font: inherit; font-size: 11px; padding: 8px 0; border: none; border-radius: var(--radius-sm);
     background: none; color: var(--ink-secondary); cursor: pointer;
   }
+  .analyze-rail-btn { position: relative; }
+  .rail-badge {
+    position: absolute; top: 3px; left: 50%; transform: translateX(-50%); min-width: 14px; height: 14px; padding: 0 4px;
+    border-radius: 9px; background: var(--accent); color: var(--accent-ink);
+    font-size: 10px; font-weight: 700; line-height: 14px; text-align: center;
+  }
+  .analyze-rail-btn:has(.rail-badge:not([hidden])) { padding-top: 22px; }
+  .rail-badge[hidden] { display: none; }
   .analyze-rail-btn:hover { background: var(--surface-hover); }
   .analyze-rail-btn[aria-pressed="true"] { background: var(--ink); color: var(--surface); }
   #analyze-side {
@@ -1030,7 +1046,7 @@
       </div>
       <div id="analyze-body">
         <nav id="analyze-rail" aria-label="Side panel">
-          <button class="analyze-rail-btn" type="button" data-panel="figures" aria-pressed="false">Figures</button>
+          <button class="analyze-rail-btn" type="button" data-panel="figures" aria-pressed="false">Figures<span id="analyze-figures-badge" class="rail-badge" hidden></span></button>
           <button class="analyze-rail-btn" type="button" data-panel="data" aria-pressed="false">Data</button>
           <button class="analyze-rail-btn" type="button" data-panel="chat" aria-pressed="false">Chat</button>
         </nav>
@@ -1274,7 +1290,7 @@
             <h1 id="project-home-title"></h1>
             <p class="project-home-meta" id="project-home-meta"></p>
           </div>
-          <button id="project-home-new-experiment-btn" class="btn btn-primary">New experiment in this project</button>
+          <button id="project-home-new-experiment-btn" class="btn btn-primary">Create new experiment</button>
         </div>
         <div class="project-home-card">
           <div class="project-home-card-header">
@@ -1282,8 +1298,8 @@
           </div>
           <div id="project-home-experiments-list"></div>
           <div id="project-home-add-row">
-            <select id="project-home-add-select"></select>
-            <button id="project-home-add-btn" class="btn btn-sm" type="button">Add existing experiment</button>
+            <button id="project-home-add-btn" class="btn btn-sm" type="button"
+                    aria-haspopup="true">+ Add existing experiment</button>
           </div>
         </div>
         <div class="project-home-card">
@@ -1352,6 +1368,7 @@
       </div>
     </div>
   </div>
+  <div id="project-add-popover" role="menu"></div>
   <div id="project-tag-popover">
     <div id="project-tag-list"></div>
     <p id="project-tag-popover-empty" style="display:none;">No projects yet.</p>

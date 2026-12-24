@@ -1,0 +1,22 @@
+{
+  "label": "kinetics",
+  "caption": "GFP fluorescence over time for each pre-incubation time, mean of three wells with a band for the spread.",
+  "code": "figures/kinetics.py",
+  "cdk_version": "0.6.2",
+  "data": {
+    "measurement": "measurements/plate-reader-01.ref",
+    "sha256": "c425bb6c7d8e63840c29abee2301818da62d7cfde10c2e0b21b6a3e9a51d38f0"
+  },
+  "platemap": {
+    "path": "build/platemap.csv",
+    "sha256": "242d157893bed4d5845400c541781d98f9ffc3efde68fca2c23f72daa2120929"
+  },
+  "conditions_shown": [
+    "No Incubation",
+    "30 minutes incubation",
+    "60 minutes incubation",
+    "90 minutes incubation",
+    "120 minutes incubation",
+    "PURExpress Control"
+  ]
+}

@@ -7,7 +7,19 @@ import widget from "../../plugins/platemap/platemap-widget.mjs";
 import vizarrWidget from "../../plugins/vizarr/vizarr-viewer.mjs";
 import { createEditor } from "./vendor/codemirror.js";
 
-const DEFAULT_CONTAINER = "examples/20260925-dna-titration";
+// The experiment opened when the address names none: the first bundled
+// example, or the first experiment found if a data folder lacks it.
+let DEFAULT_CONTAINER = "examples/20260506-cytosol-lifetime-1-preincubation";
+if (!new URLSearchParams(location.search).get("container")) {
+  try {
+    const listed = await (await fetch("/api/experiments")).json();
+    if (listed.length && !listed.some((e) => e.container === DEFAULT_CONTAINER)) {
+      DEFAULT_CONTAINER = listed[0].container;
+    }
+  } catch {
+    // keep the preferred one; the screens report their own load errors
+  }
+}
 const CONTAINER = new URLSearchParams(location.search).get("container") ?? DEFAULT_CONTAINER;
 
 function gotoContainer(container) {
@@ -491,7 +503,7 @@ async function main() {
   const projectHomeMeta = document.getElementById("project-home-meta");
   const projectHomeNewExperimentBtn = document.getElementById("project-home-new-experiment-btn");
   const projectHomeExperimentsList = document.getElementById("project-home-experiments-list");
-  const projectHomeAddSelect = document.getElementById("project-home-add-select");
+  const projectAddPopover = document.getElementById("project-add-popover");
   const projectHomeAddBtn = document.getElementById("project-home-add-btn");
   const projectNotesView = document.getElementById("project-notes-view");
   const projectNotesGoal = document.getElementById("project-notes-goal");
@@ -561,25 +573,36 @@ async function main() {
       projectHomeExperimentsList.appendChild(row);
     }
 
-    // "Add existing experiment" only offers experiments not already here.
+  }
+
+  // "+ Add existing experiment" lists every experiment not already in this
+  // project; choosing one tags it.
+  function openProjectAddPopover() {
     const memberContainers = new Set(currentProject.experiments.map((e) => e.container));
-    projectHomeAddSelect.innerHTML = "";
     const candidates = experimentsCatalog.filter((e) => !memberContainers.has(e.container));
+    projectAddPopover.innerHTML = "";
     if (!candidates.length) {
-      const option = document.createElement("option");
-      option.textContent = "No other experiments";
-      option.disabled = true;
-      projectHomeAddSelect.appendChild(option);
-      projectHomeAddBtn.disabled = true;
-    } else {
-      for (const exp of candidates) {
-        const option = document.createElement("option");
-        option.value = exp.container;
-        option.textContent = exp.title || exp.container;
-        projectHomeAddSelect.appendChild(option);
-      }
-      projectHomeAddBtn.disabled = false;
+      const none = document.createElement("div");
+      none.className = "add-empty";
+      none.textContent = "Every experiment is already in this project.";
+      projectAddPopover.appendChild(none);
     }
+    for (const exp of candidates) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.setAttribute("role", "menuitem");
+      item.textContent = exp.title || exp.container;
+      item.addEventListener("click", () => addExperimentToProject(exp.container));
+      projectAddPopover.appendChild(item);
+    }
+    const rect = projectHomeAddBtn.getBoundingClientRect();
+    projectAddPopover.style.top = `${rect.bottom + 4}px`;
+    projectAddPopover.style.left = `${rect.left}px`;
+    projectAddPopover.classList.add("open");
+  }
+
+  function closeProjectAddPopover() {
+    projectAddPopover.classList.remove("open");
   }
 
   function renderProjectNotesView() {
@@ -824,9 +847,20 @@ async function main() {
     }
   });
 
-  projectHomeAddBtn.addEventListener("click", async () => {
-    const container = projectHomeAddSelect.value;
-    if (!container) return;
+  projectHomeAddBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    if (projectAddPopover.classList.contains("open")) closeProjectAddPopover();
+    else openProjectAddPopover();
+  });
+  document.addEventListener("click", (event) => {
+    if (!projectAddPopover.contains(event.target)) closeProjectAddPopover();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeProjectAddPopover();
+  });
+
+  async function addExperimentToProject(container) {
+    closeProjectAddPopover();
     const exp = experimentsCatalog.find((e) => e.container === container);
     const projects = [...new Set([...(exp?.projects ?? []), currentProject.name])];
     try {
@@ -840,7 +874,7 @@ async function main() {
     } catch (err) {
       alert(`Could not add that experiment: ${err.message}`);
     }
-  });
+  }
 
   projectNotesEditBtn.addEventListener("click", enterProjectNotesEditMode);
   projectNotesCancelBtn.addEventListener("click", exitProjectNotesEditMode);
@@ -1253,7 +1287,11 @@ async function main() {
   writeChatForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = writeChatInput.value.trim();
-    if (!text || !writeWs || writeWs.readyState !== WebSocket.OPEN) return;
+    if (!text) return;
+    if (!writeWs || writeWs.readyState !== WebSocket.OPEN) {
+      appendWriteChatMsg("error", "Not connected. Add an Anthropic API key in Settings (the ··· menu), then try again.");
+      return;
+    }
     appendWriteChatMsg("user", text);
     writeChatInput.value = "";
     writeChatSend.disabled = true;
@@ -1563,6 +1601,12 @@ async function main() {
   }
 
   function renderAnalyzeKept(kept) {
+    // A count on the rail's Figures button, so a closed panel still shows
+    // that this experiment has saved figures.
+    const figuresBadge = document.getElementById("analyze-figures-badge");
+    figuresBadge.textContent = kept.length;
+    figuresBadge.hidden = !kept.length;
+    figuresBadge.title = `${kept.length} saved figure${kept.length === 1 ? "" : "s"}`;
     analyzeKeptGrid.innerHTML = "";
     analyzeKeptEmpty.style.display = kept.length ? "none" : "block";
     for (const fig of kept) {
@@ -2345,7 +2389,11 @@ async function main() {
   analyzeChatForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = analyzeChatInput.value.trim();
-    if (!text || !analyzeWs || analyzeWs.readyState !== WebSocket.OPEN) return;
+    if (!text) return;
+    if (!analyzeWs || analyzeWs.readyState !== WebSocket.OPEN) {
+      appendAnalyzeChatMsg("error", "Not connected. Add an Anthropic API key in Settings (the ··· menu), then try again.");
+      return;
+    }
     appendAnalyzeChatMsg("user", text);
     analyzeChatInput.value = "";
     analyzeChatSend.disabled = true;
@@ -3648,7 +3696,11 @@ async function main() {
   chatForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = chatInput.value.trim();
-    if (!text || !ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!text) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      appendChatMsg("error", "Not connected. Add an Anthropic API key in Settings (the ··· menu), then try again.");
+      return;
+    }
     appendChatMsg("user", text);
     chatInput.value = "";
     chatSend.disabled = true;

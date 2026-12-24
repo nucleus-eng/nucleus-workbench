@@ -21,8 +21,8 @@ RESOURCES = REPO_ROOT / "dist" / "Nucleus Bench.app" / "Contents" / "Resources"
 CDK_HOME = RESOURCES / "venv-cdk"
 IMPORTS = "import timeit, cdk, numpy, pandas, matplotlib, seaborn, torch, cellpose, zarr"
 SCRIPTS = [
-    "20260925-dna-titration/figures/steady-state-vs-dna.py",
-    "20260925-dna-titration/figures/analysis.py",
+    "20260506-cytosol-lifetime-1-preincubation/figures/kinetics.py",
+    "20260609-cytosol-lifetime-4-mixtures/figures/yield-vs-control.py",
     "20261013-devstudio-liposomes-timeseries/_drafts/draft-2.py",
     "20261013-devstudio-liposomes-timeseries/_drafts/draft-3.py",
 ]

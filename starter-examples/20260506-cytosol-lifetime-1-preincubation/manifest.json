@@ -1,0 +1,40 @@
+{
+  "manifest_version": "v0-draft",
+  "id": "f89423b1-606e-416f-9b83-ebee70155a6d",
+  "version": 1,
+  "title": "Cytosol lifetime 1: pre-incubating the full reaction at 37 \u00b0C",
+  "build_date": "2026-05-06",
+  "mode": "record",
+  "source": {
+    "kind": "starter-example",
+    "origin": "DevNote 'Characterizing the Limited Operational Lifetime of Cytosol Reactions', https://github.com/nucleus-eng/nucleus-devnote-archive-1/tree/main/devnotes/2026-yadav-cytosol-lifetime",
+    "license": "CC-BY-4.0",
+    "note": "platemap and instrument export copied from the DevNote (CC-BY-4.0); figures re-drawn by the scripts in figures/"
+  },
+  "files": {
+    "narrative": "experiment.md",
+    "platemap": "build/platemap.csv",
+    "measurements": [
+      "measurements/plate-reader-01.ref"
+    ],
+    "figures": [
+      "figures/kinetics.py",
+      "figures/kinetics.svg",
+      "figures/kinetics.json",
+      "figures/yield-vs-control.py",
+      "figures/yield-vs-control.svg",
+      "figures/yield-vs-control.json"
+    ]
+  },
+  "status": {
+    "platemap_recorded": true,
+    "measurements_linked": true,
+    "figures_generated": true,
+    "annotation_written": true
+  },
+  "open_items": [],
+  "resolved_items": [],
+  "projects": [
+    "Cytosol lifetime (demo)"
+  ]
+}

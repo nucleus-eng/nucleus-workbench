@@ -1,9 +1,0 @@
-kind: measurement
-instrument: synergy2
-instrument_class: platereader  # platereader or microscope; feeds check-platemap.py --instrument directly, since edge-well severity depends on it
-read_type: kinetic-gfp-timecourse
-file:
-  path: 20260925-153022-synergy2-pure-timecourse-gfp-DNA_titration.txt
-  sha256: afd4bd83f4c45467b85faf79c5669a1441c94aaed8d81eea6fda0a0dfff29fd6
-platemap: ../build/platemap.csv
-note: the data file sits beside this pin, so the example runs on any machine. Add a url field once this data is hosted somewhere addressable.
