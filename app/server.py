@@ -2342,8 +2342,28 @@ def _next_draft_entry(drafts_dir: Path) -> int:
     return max(numbers, default=0) + 1
 
 
+def _run_scratch_script(script: str, container_dir: Path, drafts_dir: Path) -> dict[str, Any]:
+    if not CDK_PYTHON.is_file():
+        return {"ok": False, "error": f"no CDK interpreter at {CDK_PYTHON}."}
+    script_path = drafts_dir / "scratch.py"
+    script_path.write_text(_portable_script(script, container_dir), encoding="utf-8")
+    try:
+        result = _run_cdk_subprocess([str(CDK_PYTHON), str(script_path)], container_dir, CDK_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"the script did not finish within {CDK_TIMEOUT}s"}
+    log = ((result.stdout or "") + (result.stderr or ""))[-4000:]
+    if result.returncode != 0:
+        return {"ok": False, "error": "the script stopped with an error", "log": log}
+    return {"ok": True, "entry": None, "log": log}
+
+
 def run_cdk_draft(
-    container: str, script: str, output_name: str, caption: str, conditions_shown: list[str]
+    container: str,
+    script: str,
+    output_name: str,
+    caption: str,
+    conditions_shown: list[str],
+    allow_no_figure: bool = False,
 ) -> dict[str, Any]:
     """Every call appends a new numbered entry (draft-<n>.py/.svg/.json)
     rather than overwriting one fixed slot, so a scientist can generate
@@ -2368,7 +2388,27 @@ def run_cdk_draft(
     # filename pair OUT currently names, rather than assuming it is always
     # the literal "_drafts"/"draft.svg" starting point.
     out_match = re.search(r'"([A-Za-z0-9_-]+)"\s*/\s*"([A-Za-z0-9_.-]+\.svg)"', script)
-    if not out_match:
+    # A kept figure's script may instead save beside itself, HERE / "name.svg".
+    # Its copy in _drafts/ already points HERE there, so only the name changes.
+    own_folder_match = re.search(r'\bHERE\s*/\s*"([A-Za-z0-9_.-]+\.svg)"', script) and re.search(
+        r"^HERE\s*=\s*Path\(__file__\)(\.resolve\(\))?\.parent\s*$", script, re.MULTILINE
+    )
+    if out_match:
+        current_dir, current_name = out_match.group(1), out_match.group(2)
+        entry_script = script.replace(f'"{current_dir}"', f'"{DRAFTS_DIRNAME}"').replace(
+            f'"{current_name}"', f'"draft-{entry}.svg"'
+        )
+    elif own_folder_match:
+        entry_script = re.sub(
+            r'(\bHERE\s*/\s*)"[A-Za-z0-9_.-]+\.svg"', rf'\g<1>"draft-{entry}.svg"', script
+        )
+    elif allow_no_figure and not re.search(r"savefig|\.svg", script):
+        # A script that draws nothing, a print() to look at the data: run it
+        # and hand back what it printed. No draft entry, since there is no
+        # figure to keep. One that does save a figure still needs the OUT
+        # path below, so it cannot write over a kept figure.
+        return _run_scratch_script(script, container_dir, drafts_dir)
+    else:
         return {
             "ok": False,
             "error": (
@@ -2376,10 +2416,6 @@ def run_cdk_draft(
                 '"folder" / "name.svg" pair) to redirect into _drafts/'
             ),
         }
-    current_dir, current_name = out_match.group(1), out_match.group(2)
-    entry_script = script.replace(f'"{current_dir}"', f'"{DRAFTS_DIRNAME}"').replace(
-        f'"{current_name}"', f'"draft-{entry}.svg"'
-    )
     script_path = drafts_dir / f"draft-{entry}.py"
     script_path.write_text(_portable_script(entry_script, container_dir), encoding="utf-8")
     svg_path = drafts_dir / f"draft-{entry}.svg"
@@ -2565,6 +2601,8 @@ def get_analyze_state(container: str) -> dict[str, Any]:
     manifest = _read_manifest(container_dir) or {}
     kept: list[dict[str, Any]] = []
     figures_dir = container_dir / "figures"
+    writeup_path = container_dir / "experiment.md"
+    writeup = writeup_path.read_text(encoding="utf-8") if writeup_path.is_file() else ""
     if figures_dir.is_dir():
         for json_path in sorted(figures_dir.glob("*.json")):
             stem = json_path.stem
@@ -2586,6 +2624,7 @@ def get_analyze_state(container: str) -> dict[str, Any]:
                 "output_name": stem,
                 "figure_id": f"{manifest.get('id', '')}/{stem}",
                 "image": f"figures/{image_name}",
+                "in_writeup": bool(re.search(rf"figures/{re.escape(stem)}\.(svg|png)", writeup)),
                 "py": py_path,
                 "kind": record.get("kind", "plot"),
                 "caption": record.get("caption", ""),
@@ -2820,6 +2859,62 @@ def export_microscopy_crop(
     return {"ok": True, "output_name": safe_name, "image": f"figures/{safe_name}.png", "log": log}
 
 
+def discard_drafts(container: str, entry: int | None) -> dict[str, Any]:
+    """Removes one numbered draft, or all of them. Only _drafts/ is touched: a
+    figure already kept has its own copy of the script and image in figures/.
+    """
+    drafts_dir = _container_dir(container) / DRAFTS_DIRNAME
+    number = "*" if entry is None else str(entry)
+    for suffix in ("py", "svg", "json", "png"):
+        for path in drafts_dir.glob(f"draft-{number}.{suffix}"):
+            path.unlink(missing_ok=True)
+    return {"ok": True}
+
+
+def remove_kept_figure(container: str, output_name: str) -> dict[str, Any]:
+    """Takes a kept figure out of the experiment. Its files move to
+    _removed/<name>/ instead of being deleted, so a mistake can be undone by
+    hand. experiment.md is the scientist's own text and is left alone.
+    """
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", output_name):
+        raise HTTPException(400, "not a figure name")
+    container_dir = _container_dir(container)
+    figures_dir = container_dir / "figures"
+    names = [f"{output_name}.{ext}" for ext in ("py", "svg", "png", "json")]
+    found = [name for name in names if (figures_dir / name).is_file()]
+    if f"{output_name}.json" not in found:
+        raise HTTPException(404, f"no kept figure named {output_name}")
+
+    target = container_dir / "_removed" / output_name
+    number = 2
+    while target.exists():
+        target = container_dir / "_removed" / f"{output_name}-{number}"
+        number += 1
+    target.mkdir(parents=True)
+    for name in found:
+        shutil.move(figures_dir / name, target / name)
+
+    manifest = _read_manifest(container_dir)
+    if manifest is not None:
+        listed = manifest.get("files", {}).get("figures", [])
+        gone = {f"figures/{name}" for name in names}
+        manifest.setdefault("files", {})["figures"] = [p for p in listed if p not in gone]
+        if not manifest["files"]["figures"]:
+            manifest.setdefault("status", {})["figures_generated"] = False
+        (container_dir / "manifest.json").write_text(
+            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+        )
+
+    # A draft that was kept under this name can be kept again.
+    for sidecar_path in (container_dir / DRAFTS_DIRNAME).glob("draft-*.json"):
+        sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        if sidecar.get("kept_as") == output_name:
+            sidecar["kept_as"] = None
+            sidecar_path.write_text(json.dumps(sidecar, indent=2) + "\n", encoding="utf-8")
+
+    return {"ok": True, "moved_to": target.relative_to(container_dir).as_posix()}
+
+
 def get_analyze_template(container: str) -> dict[str, Any]:
     """A starting point for "New analysis": a scientist should not have to
     already know nucleus-cdk's own API, or this container's own first
@@ -2847,6 +2942,7 @@ def get_analyze_template(container: str) -> dict[str, Any]:
     script = f'''"""New analysis, against this experiment's own real data."""
 from pathlib import Path
 
+import seaborn as sns
 import yaml
 from cdk.instruments import platereader as pr
 
@@ -2874,7 +2970,12 @@ data = result[1]
 # and the rest of PlateReaderData's own methods before hand-rolling
 # something a built-in method may already do.
 g = data.plot()
-g.savefig(OUT)
+
+# A long legend beside the plot squeezes it, so it goes underneath instead.
+legend = getattr(g, "legend", None)
+if legend is not None and len(legend.get_texts()) > 12:
+    sns.move_legend(g, "upper center", bbox_to_anchor=(0.5, 0), ncol=3, fontsize="x-small")
+g.savefig(OUT, bbox_inches="tight")
 print(f"wrote {{OUT}}")
 '''
     return {"script": script}
@@ -3458,6 +3559,16 @@ class SaveExperimentMdRequest(BaseModel):
     content: str
 
 
+class RemoveFigureRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    output_name: str
+
+
+class DiscardDraftRequest(BaseModel):
+    container: str = DEFAULT_CONTAINER
+    entry: int | None = None  # None discards every draft
+
+
 class KeepFigureRequest(BaseModel):
     container: str = DEFAULT_CONTAINER
     entry: int
@@ -3801,10 +3912,25 @@ def post_keep_figure(body: KeepFigureRequest) -> dict[str, Any]:
     return keep_draft_entry(body.container, body.entry, body.output_name, body.caption)
 
 
+@app.post("/api/analyze/discard")
+def post_discard_draft(body: DiscardDraftRequest) -> dict[str, Any]:
+    return discard_drafts(body.container, body.entry)
+
+
+@app.post("/api/analyze/remove")
+def post_remove_figure(body: RemoveFigureRequest) -> dict[str, Any]:
+    return remove_kept_figure(body.container, body.output_name)
+
+
 @app.post("/api/analyze/run")
 def post_run_draft(body: RunDraftRequest) -> dict[str, Any]:
     return run_cdk_draft(
-        body.container, body.script, body.output_name, body.caption, body.conditions_shown
+        body.container,
+        body.script,
+        body.output_name,
+        body.caption,
+        body.conditions_shown,
+        allow_no_figure=True,
     )
 
 

@@ -5,6 +5,7 @@
 
 import widget from "../../plugins/platemap/platemap-widget.mjs";
 import vizarrWidget from "../../plugins/vizarr/vizarr-viewer.mjs";
+import { createEditor } from "./vendor/codemirror.js";
 
 const DEFAULT_CONTAINER = "examples/20260925-dna-titration";
 const CONTAINER = new URLSearchParams(location.search).get("container") ?? DEFAULT_CONTAINER;
@@ -1246,7 +1247,6 @@ async function main() {
   const analyzeChatSend = document.getElementById("analyze-chat-send");
   const analyzeDraftSubtitle = document.getElementById("analyze-draft-subtitle");
   const analyzeFigurePane = document.getElementById("analyze-figure-pane");
-  const analyzeCodePane = document.getElementById("analyze-code-pane");
   const analyzeNewBtn = document.getElementById("analyze-new-btn");
   const analyzeRunBtn = document.getElementById("analyze-run-btn");
   const analyzeKeepBtn = document.getElementById("analyze-keep-btn");
@@ -1255,6 +1255,23 @@ async function main() {
   const analyzeHistoryGrid = document.getElementById("analyze-history-grid");
   const analyzeHistoryEmpty = document.getElementById("analyze-history-empty");
   const analyzeRecord = document.getElementById("analyze-record");
+  const analyzeCodeEmpty = document.getElementById("analyze-code-empty");
+  const analyzeEditorMount = document.getElementById("analyze-code-editor");
+  const analyzeOutputWrap = document.getElementById("analyze-output-wrap");
+  const analyzeRunOutput = document.getElementById("analyze-run-output");
+  const analyzeEnlargeBtn = document.getElementById("analyze-enlarge-btn");
+  const analyzeEnlargeDialog = document.getElementById("analyze-enlarge");
+  // Hidden while the figure shown is not the draft the record describes (a
+  // new script, or a reopened kept figure).
+  const analyzeRecordWrap = document.getElementById("analyze-record-wrap");
+  let editorDirty = false;
+  const editor = createEditor({
+    parent: analyzeEditorMount,
+    onChange: (text) => onEditorChange(text),
+    onRun: () => analyzeRunBtn.click(),
+  });
+  analyzeEnlargeBtn.addEventListener("click", enlargeFigure);
+  analyzeEnlargeDialog.addEventListener("click", () => analyzeEnlargeDialog.close());
 
   // Microscopy mode: a second, independent view inside Analyze, toggled by
   // #analyze-screen's own `data-mode` attribute (see the CSS). vizarr's own
@@ -1334,6 +1351,7 @@ async function main() {
   // comment above for why the figure shown here isn't always currentDraft's.
   function renderAnalyzeFigure() {
     analyzeFigurePane.innerHTML = "";
+    analyzeEnlargeBtn.disabled = true;
     const svg = editorEntry === "pending" ? pendingPreviewSvg : currentDraft ? currentDraft.svg : null;
     if (!svg) {
       const empty = document.createElement("p");
@@ -1358,41 +1376,72 @@ async function main() {
     const img = document.createElement("img");
     img.src = `${containerUrl(svg)}?t=${Date.now()}`;
     img.alt = "Figure";
+    img.addEventListener("click", enlargeFigure);
     analyzeFigurePane.appendChild(img);
+    analyzeEnlargeBtn.disabled = false;
+  }
+
+  function enlargeFigure() {
+    const shown = analyzeFigurePane.querySelector("img");
+    if (!shown) return;
+    analyzeEnlargeDialog.querySelector("img").src = shown.src;
+    analyzeEnlargeDialog.showModal();
   }
 
   // An editable script, not a read-only dump: JUPYTER-EDITOR-SCOPE.md first
   // tried a real embedded Jupyter server here, but at the scope this screen
   // actually needs -- one script, re-run fresh each time, no incremental
   // kernel state -- that was a lot of process, dependency, and
-  // light-on-dark visual mismatch for what this textarea-plus-Run does with
-  // the same run_cdk_draft function chat already calls.
+  // light-on-dark visual mismatch for what an editor plus Run does with
+  // the same run_cdk_draft function chat already calls. The editor is made
+  // once and kept, so a re-render does not move the cursor or lose Undo.
   function renderAnalyzeCodeEditor() {
-    analyzeCodePane.innerHTML = "";
-    if (editorText == null) {
-      const empty = document.createElement("p");
-      empty.id = "analyze-code-empty";
-      empty.className = "note";
-      empty.textContent = "Nothing to run yet.";
-      analyzeCodePane.appendChild(empty);
-      return;
-    }
-    const textarea = document.createElement("textarea");
-    textarea.id = "analyze-code-editor";
-    textarea.value = editorText;
-    textarea.spellcheck = false;
-    analyzeCodePane.appendChild(textarea);
-    if (runOutput) {
-      // Whatever the script printed, success or failure: the backend
-      // already captures this as run_cdk_draft's own "log" field, so a
-      // plain print(cdk.__version__), or any other exploratory print,
-      // shows up here instead of being silently discarded.
-      const out = document.createElement("pre");
-      out.id = "analyze-run-output";
-      out.className = runOutputIsError ? "error" : "";
-      out.textContent = runOutput;
-      analyzeCodePane.appendChild(out);
-    }
+    const empty = editorText == null;
+    analyzeCodeEmpty.hidden = !empty;
+    analyzeEditorMount.hidden = empty;
+    if (!empty) editor.setValue(editorText);
+    // Whatever the script printed, success or failure: the backend
+    // already captures this as run_cdk_draft's own "log" field, so a
+    // plain print(cdk.__version__), or any other exploratory print,
+    // shows up here instead of being silently discarded.
+    analyzeOutputWrap.hidden = empty || !runOutput;
+    analyzeRunOutput.textContent = runOutput || "";
+    analyzeRunOutput.className = runOutputIsError ? "error" : "";
+    if (runOutput && runOutputIsError) analyzeOutputWrap.open = true;
+  }
+
+  // Typing makes this a pending session, so that a reload (a new chat draft,
+  // or coming back to this screen) leaves the unrun edits alone.
+  function onEditorChange(text) {
+    editorText = text;
+    editorDirty = true;
+    if (editorEntry === "pending" || !currentDraft) return;
+    pendingMeta = currentDraft;
+    pendingPreviewSvg = currentDraft.svg;
+    editorEntry = "pending";
+    analyzeDraftSubtitle.textContent = "Script edited, not run yet";
+    updateKeepButtonState();
+  }
+
+  // Resolves true only for the action button: Cancel and Escape are both "no".
+  const confirmDialog = document.getElementById("confirm-dialog");
+  function askToConfirm(title, body, action) {
+    document.getElementById("confirm-title").textContent = title;
+    document.getElementById("confirm-body").textContent = body;
+    document.getElementById("confirm-ok-btn").textContent = action;
+    confirmDialog.returnValue = "";
+    confirmDialog.showModal();
+    return new Promise((resolve) => {
+      confirmDialog.addEventListener("close", () => resolve(confirmDialog.returnValue === "ok"), { once: true });
+    });
+  }
+
+  async function mayDiscardEdits() {
+    if (editorDirty && !(await askToConfirm(
+      "Discard your edits?", "You have not run the changes to this script. They will be lost.", "Discard edits"
+    ))) return false;
+    editorDirty = false;
+    return true;
   }
 
   function updateKeepButtonState() {
@@ -1471,7 +1520,7 @@ async function main() {
     const note = document.createElement("p");
     note.className = "note";
     note.style.margin = "0";
-    note.textContent = "Drafted by the assistant. Edit the caption before keeping it.";
+    note.textContent = "Edit the caption before you keep the figure.";
     analyzeRecord.appendChild(note);
   }
 
@@ -1497,6 +1546,8 @@ async function main() {
       } else {
         card.title = `${fig.caption || fig.output_name} (click to reopen its analysis)`;
         card.addEventListener("click", async () => {
+          if (!(await mayDiscardEdits())) return;
+          setAnalyzeMode("platereader");
           analyzeStatus.textContent = "Loading this figure's analysis…";
           try {
             const res = await fetch(containerUrl(fig.py));
@@ -1525,7 +1576,20 @@ async function main() {
       const label = document.createElement("div");
       label.className = "analyze-kept-card-label";
       label.textContent = fig.output_name;
-      card.appendChild(label);
+      const removeBtn = document.createElement("button");
+      removeBtn.className = "btn btn-sm btn-quiet";
+      removeBtn.type = "button";
+      removeBtn.textContent = "\u2715";
+      removeBtn.title = "Remove this figure from the experiment";
+      removeBtn.setAttribute("aria-label", `Remove figure ${fig.output_name}`);
+      removeBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        removeKeptFigure(fig);
+      });
+      const footer = document.createElement("div");
+      footer.className = "analyze-history-card-footer";
+      footer.append(label, removeBtn);
+      card.appendChild(footer);
       analyzeKeptGrid.appendChild(card);
     }
   }
@@ -1539,6 +1603,7 @@ async function main() {
     const earlier = history;
     analyzeHistoryGrid.innerHTML = "";
     analyzeHistoryEmpty.style.display = earlier.length ? "none" : "block";
+    analyzeDiscardAllBtn.hidden = !earlier.length;
     for (const entry of earlier) {
       const card = document.createElement("div");
       card.className = "analyze-history-card";
@@ -1547,8 +1612,8 @@ async function main() {
       }
       card.title = "Click to show this figure and its code";
       card.style.cursor = "pointer";
-      card.addEventListener("click", (event) => {
-        if (event.target.closest("button")) return;
+      card.addEventListener("click", async (event) => {
+        if (event.target.closest("button") || !(await mayDiscardEdits())) return;
         selectedEntry = entry.entry;
         // Leaving a pending session (New analysis, a reopened kept figure):
         // forget it so the refetch below loads this entry's own script.
@@ -1580,10 +1645,84 @@ async function main() {
         keepBtn.addEventListener("click", () => keepDraftEntry(entry, keepBtn));
         footer.appendChild(keepBtn);
       }
+      const discardBtn = document.createElement("button");
+      discardBtn.className = "btn btn-sm btn-quiet";
+      discardBtn.type = "button";
+      discardBtn.textContent = "\u2715";
+      discardBtn.title = "Discard this draft";
+      discardBtn.setAttribute("aria-label", `Discard draft ${entry.entry}`);
+      discardBtn.addEventListener("click", () => discardDrafts(entry.entry));
+      const actions = document.createElement("div");
+      actions.className = "analyze-history-actions";
+      if (footer.lastChild !== label) actions.appendChild(footer.lastChild);
+      actions.appendChild(discardBtn);
+      footer.appendChild(actions);
       card.appendChild(footer);
       analyzeHistoryGrid.appendChild(card);
     }
   }
+
+  async function removeKeptFigure(fig) {
+    const warning = fig.in_writeup
+      ? " Your write-up uses this figure, and will show a missing image until you take it out on the Write screen."
+      : "";
+    const sure = await askToConfirm(
+      `Are you sure you want to remove ${fig.output_name}?`,
+      `It leaves this experiment. A copy stays in the _removed folder.${warning}`,
+      "Remove figure"
+    );
+    if (!sure) return;
+    let result;
+    try {
+      result = await api("/api/analyze/remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER, output_name: fig.output_name }),
+      });
+    } catch (err) {
+      analyzeStatus.textContent = `Could not remove: ${err.message}`;
+      return;
+    }
+    if (editorEntry === "pending" && pendingPreviewSvg === fig.image) pendingPreviewSvg = null;
+    await loadAnalyzeState();
+    analyzeStatus.textContent = `Removed. A copy is in ${result.moved_to}/ in the experiment folder.`;
+  }
+
+  // entry is a draft's number, or null for every draft.
+  async function discardDrafts(entry) {
+    const sure = await askToConfirm(
+      entry == null ? "Are you sure you want to discard all drafts?" : "Are you sure you want to discard this draft?",
+      `${entry == null ? "The drafts and their scripts" : "The draft and its script"} cannot be recovered. Kept figures stay.`,
+      entry == null ? "Discard all" : "Discard draft"
+    );
+    if (!sure) return;
+    try {
+      await api("/api/analyze/discard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ container: CONTAINER, entry }),
+      });
+    } catch (err) {
+      analyzeStatus.textContent = `Could not discard: ${err.message}`;
+      return;
+    }
+    // If the draft on screen is gone, let the reload choose what to show. A
+    // number can be used again, so the old one must not look current. Unrun
+    // edits stay in the editor, without the discarded figure beside them.
+    const onScreen = currentDraft && (entry == null || entry === currentDraft.entry);
+    if (entry == null || entry === selectedEntry) selectedEntry = null;
+    if (editorEntry === "pending") {
+      if (onScreen && pendingPreviewSvg === currentDraft.svg) {
+        pendingPreviewSvg = null;
+        analyzeRecordWrap.hidden = true;
+      }
+    } else if (onScreen) {
+      editorEntry = null;
+    }
+    await loadAnalyzeState();
+  }
+  const analyzeDiscardAllBtn = document.getElementById("analyze-discard-all-btn");
+  analyzeDiscardAllBtn.addEventListener("click", () => discardDrafts(null));
 
   async function keepDraftEntry(entry, triggerBtn) {
     if (triggerBtn) triggerBtn.disabled = true;
@@ -1711,7 +1850,8 @@ async function main() {
       // The latest entry is "Draft figure," with its own editor; anything
       // earlier shows in the history grid below instead (renderAnalyzeHistory).
       const history = state.history || [];
-      if (history.length > knownHistoryLength) selectedEntry = null;
+      const hasNewDraft = history.length > knownHistoryLength;
+      if (hasNewDraft) selectedEntry = null;
       knownHistoryLength = history.length;
       lastHistory = history;
       analyzeMeasurementsCount = state.measurements_count ?? 0;
@@ -1737,6 +1877,7 @@ async function main() {
           runOutput = null;
         }
       }
+      if (editorEntry !== "pending") analyzeRecordWrap.hidden = false;
       analyzeRunBtn.disabled = editorText == null;
       updateKeepButtonState();
       // A pending edit session already has its own, more specific subtitle
@@ -1753,7 +1894,10 @@ async function main() {
       renderAnalyzeRecord();
       renderAnalyzeHistory(history);
       renderAnalyzeKept(state.kept);
-      analyzeStatus.textContent = "";
+      analyzeStatus.textContent =
+        hasNewDraft && editorDirty
+          ? "A new draft is ready under Figures. Your unrun edits are still in the editor."
+          : "";
     } catch (err) {
       analyzeStatus.textContent = `Could not load: ${err.message}`;
     }
@@ -2096,6 +2240,29 @@ async function main() {
     }
   }
 
+  // The side panel: one of "figures", "data", "chat", or "" for closed. A
+  // small window starts closed, so the script and figure get the width.
+  const PANEL_KEY = "nucleus-bench-analyze-panel";
+  const railButtons = [...document.querySelectorAll(".analyze-rail-btn")];
+  function setAnalyzePanel(name) {
+    analyzeScreen.dataset.panel = name;
+    for (const btn of railButtons) btn.setAttribute("aria-pressed", String(btn.dataset.panel === name));
+  }
+  for (const btn of railButtons) {
+    btn.addEventListener("click", () => {
+      const name = analyzeScreen.dataset.panel === btn.dataset.panel ? "" : btn.dataset.panel;
+      setAnalyzePanel(name);
+      try {
+        localStorage.setItem(PANEL_KEY, name);
+      } catch {}
+    });
+  }
+  let storedPanel = null;
+  try {
+    storedPanel = localStorage.getItem(PANEL_KEY);
+  } catch {}
+  setAnalyzePanel(window.innerWidth < 1200 ? "" : (storedPanel ?? "figures"));
+
   analyzeModePlatereaderBtn.addEventListener("click", () => setAnalyzeMode("platereader"));
   analyzeModeMicroscopyBtn.addEventListener("click", () => setAnalyzeMode("microscopy"));
 
@@ -2154,6 +2321,7 @@ async function main() {
   // start from.
   function enterCodeEditSession(script, meta, subtitle, previewSvg = null) {
     pendingMeta = meta;
+    analyzeRecordWrap.hidden = true;
     editorText = script;
     editorEntry = "pending";
     pendingPreviewSvg = previewSvg;
@@ -2166,6 +2334,7 @@ async function main() {
   }
 
   analyzeNewBtn.addEventListener("click", async () => {
+    if (!(await mayDiscardEdits())) return;
     analyzeStatus.textContent = "Loading a starting script…";
     try {
       const result = await api(
@@ -2183,7 +2352,7 @@ async function main() {
   });
 
   analyzeRunBtn.addEventListener("click", async () => {
-    if (editorText == null) return;
+    if (editorText == null || analyzeRunBtn.disabled || analyzeScreen.classList.contains("running")) return;
     // Whatever meta this attempt is targeting -- the entry already loaded,
     // or a pending session's own (New analysis' default, or a reopened kept
     // figure's real name) -- save it as pendingMeta regardless of outcome,
@@ -2195,40 +2364,65 @@ async function main() {
       caption: meta.caption,
       conditions_shown: meta.conditions_shown,
     };
-    const script = document.getElementById("analyze-code-editor").value;
+    const script = editor.getValue();
     analyzeRunBtn.disabled = true;
-    analyzeStatus.textContent = "Running…";
+    // A run can take many seconds, so count them: a number that moves shows
+    // the app has not stalled.
+    const runLabel = analyzeRunBtn.textContent;
+    analyzeRunBtn.textContent = "Running";
+    analyzeScreen.classList.add("running");
+    const started = Date.now();
+    const showElapsed = () => {
+      analyzeStatus.textContent = `Running your script… ${Math.floor((Date.now() - started) / 1000)} s`;
+    };
+    showElapsed();
+    const ticker = setInterval(showElapsed, 1000);
     try {
       const result = await api("/api/analyze/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ container: CONTAINER, script, ...pendingMeta }),
       });
+      clearInterval(ticker);
       analyzeStatus.textContent = "";
       const output = result.ok
         ? (result.log || "(no output)")
         : [result.error, result.log].filter(Boolean).join("\n\n");
       const isError = !result.ok;
+      // A script can run fine and draw nothing (a print). The figure shown
+      // stays as it was, and the script stays unsaved.
+      const madeFigure = result.ok && result.entry != null;
       // A successful run always adds a new numbered entry now (run_cdk_draft
       // never overwrites one in place). Forcing "pending" here skips
       // loadAnalyzeState's own auto-refetch (it would just be overwritten
       // below anyway), so the in-progress script and its own fresh output
       // are never lost to a reload, win or lose.
       editorEntry = "pending";
+      // Anything typed while the script ran stays, as unrun edits.
+      const typedSince = editor.getValue() !== script;
+      editorDirty = typedSince || !madeFigure;
       await loadAnalyzeState();
-      editorText = script;
-      editorEntry = result.ok && currentDraft ? currentDraft.entry : "pending";
+      editorText = editor.getValue();
+      editorEntry = madeFigure && currentDraft && !typedSince ? currentDraft.entry : "pending";
+      if (madeFigure && currentDraft) {
+        pendingMeta = currentDraft;
+        pendingPreviewSvg = currentDraft.svg;
+        analyzeRecordWrap.hidden = false;
+      }
       runOutput = output;
       runOutputIsError = isError;
+      analyzeOutputWrap.open = true;
       // loadAnalyzeState's own subtitle update was skipped above (forcing
       // "pending" skips it too, same as the auto-refetch), so a successful
       // run needs it set explicitly here; a failed one leaves whatever
       // subtitle this pending session already had ("Not run yet", "Editing
       // X"), which is still accurate -- nothing new was actually saved.
-      if (result.ok && currentDraft) {
+      if (madeFigure && currentDraft) {
         analyzeDraftSubtitle.textContent = currentDraft.kept_as
           ? `Kept as ${currentDraft.kept_as}`
           : "Not saved yet";
+      } else if (result.ok) {
+        analyzeDraftSubtitle.textContent = "Ran, no figure to save";
       }
       updateKeepButtonState();
       renderAnalyzeFigure();
@@ -2237,6 +2431,9 @@ async function main() {
     } catch (err) {
       analyzeStatus.textContent = `Run failed: ${err.message}`;
     } finally {
+      clearInterval(ticker);
+      analyzeScreen.classList.remove("running");
+      analyzeRunBtn.textContent = runLabel;
       analyzeRunBtn.disabled = false;
     }
   });
@@ -2310,20 +2507,12 @@ async function main() {
     600
   );
   makeResizable(
-    document.getElementById("analyze-resize-chat"),
-    document.getElementById("analyze-chat-pane"),
+    document.getElementById("analyze-resize-code"),
+    document.getElementById("analyze-code-col"),
     "x",
-    "analyze-col-chat-width",
-    220,
-    700
-  );
-  makeResizable(
-    document.getElementById("analyze-resize-row"),
-    analyzeFigurePane,
-    "y",
-    "analyze-row-figure-height",
-    120,
-    800
+    "analyze-col-code-width",
+    300,
+    1400
   );
   makeResizable(
     document.getElementById("design-resize-chat"),
@@ -3290,6 +3479,10 @@ async function main() {
     } catch (err) {}
   }
 
+  const moreMenu = document.getElementById("more-menu");
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest("#more-menu summary")) moreMenu.open = false;
+  });
   tourBtn.addEventListener("click", openOnboarding);
   onboardingSkipBtn.addEventListener("click", closeOnboarding);
   onboardingBackBtn.addEventListener("click", () => {
