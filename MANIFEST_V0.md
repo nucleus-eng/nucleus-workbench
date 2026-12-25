@@ -46,6 +46,7 @@ A container copies in everything that is small and specific to this one experime
 | `files` | object | Paths to every other file in the container, grouped by kind (see below). |
 | `status` | object | Completeness flags the Pack & share screen reads, one boolean per major piece. |
 | `open_items` | array of strings | Known gaps or unresolved questions about this specific container. Optional. Most containers have none. |
+| `packed_with` | object | Written by Pack. `nucleus_bench` is the app version that made the pack, and `build` is its commit. Optional. |
 | `resolved_items` | array of strings | A short history of gaps this container's own assembly found and fixed. Optional, and only useful while the format is still new. |
 
 `files` holds: `narrative` (the path to `experiment.md`), `platemap`, `composition`, `provenance`, `parts` (an array), `measurements` (an array), and `figures` (an array).

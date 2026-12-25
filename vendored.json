@@ -1,0 +1,28 @@
+{
+  "note": "Code and data copied into this repo from elsewhere, and what each copy matches. Update the commit when you pull fresh, and say so in the commit message.",
+  "components": [
+    {
+      "name": "nucleus-skills (build-platemap)",
+      "repo": "nucleus-eng/nucleus-skills",
+      "path": "plugins/nucleus",
+      "commit": "7728fffb66d11b2427181ae3d22e7145d4e18997",
+      "checked": "2026-12-23",
+      "copies": [
+        "vendor/nucleus-platemap-plugin: every file identical to upstream at this commit",
+        "tools/nucleus-skills/build-platemap: the two checker scripts, same code, blank lines differ"
+      ]
+    },
+    {
+      "name": "nucleus-cdk",
+      "pip": "nucleus-cdk",
+      "version": "0.6.2",
+      "pinned_in": "packaging/requirements-cdk.txt"
+    },
+    {
+      "name": "platemap widget (plugins/platemap, platemap-widget.mjs)",
+      "repo": "nucleus-eng/devstudio-board",
+      "commit": null,
+      "note": "pulled by hand, upstream commit not recorded"
+    }
+  ]
+}

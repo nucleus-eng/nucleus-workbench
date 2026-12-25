@@ -130,6 +130,11 @@ def _data_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
+try:  # run as app.server (uvicorn from the repo root) ...
+    from app.version import __version__ as APP_VERSION  # noqa: E402
+except ImportError:  # ... or as server (the desktop launcher and the packaged app)
+    from version import __version__ as APP_VERSION  # noqa: E402
+
 RESOURCES_ROOT = _resources_root()
 DATA_ROOT = _data_root()
 
@@ -2181,6 +2186,52 @@ def _sha256_file(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _build_info() -> dict[str, Any]:
+    """Which build this is. A packaged app carries build_info.json, written
+    when it was built. A run from source asks git instead."""
+    stamped = RESOURCES_ROOT / "build_info.json"
+    if stamped.is_file():
+        try:
+            return json.loads(stamped.read_text(encoding="utf-8"))
+        except ValueError:
+            return {}
+    try:
+        root = Path(__file__).resolve().parents[1]
+        commit = subprocess.run(
+            ["git", "rev-parse", "--short=8", "HEAD"], cwd=root, capture_output=True, text=True, timeout=5
+        ).stdout.strip()
+        dirty = bool(subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"], cwd=root, capture_output=True, text=True, timeout=5
+        ).stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    return {"commit": commit or None, "dirty": dirty, "source": "git checkout"}
+
+
+def _vendored_components() -> list[dict[str, Any]]:
+    path = RESOURCES_ROOT / "vendored.json"
+    if not path.is_file():
+        return []
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("components", [])
+    except ValueError:
+        return []
+
+
+_CDK_VERSION_CACHE: list[str | None] = []
+
+
+def app_version_info() -> dict[str, Any]:
+    if not _CDK_VERSION_CACHE:  # a subprocess, so asked once
+        _CDK_VERSION_CACHE.append(_cdk_version())
+    return {
+        "version": APP_VERSION,
+        "build": _build_info(),
+        "cdk_installed": _CDK_VERSION_CACHE[0],
+        "components": _vendored_components(),
+    }
+
+
 def _cdk_version() -> str | None:
     try:
         result = _run_cdk_subprocess(
@@ -3431,6 +3482,8 @@ def pack_container(container: str) -> dict[str, Any]:
         shutil.copy2(src, dst)
         copied.append(rel_path)
 
+    # Which build made this pack, so a record can be traced to the app version.
+    manifest["packed_with"] = {"nucleus_bench": APP_VERSION, "build": _build_info().get("commit")}
     (pack_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
     manifest["version"] = version + 1
@@ -3899,6 +3952,11 @@ def post_attach_measurement(body: AttachMeasurementRequest) -> dict[str, Any]:
         body.container, body.source_kind, body.source_value,
         body.instrument, body.instrument_class, body.read_type, body.image_store,
     )
+
+
+@app.get("/api/version")
+def get_version() -> dict[str, Any]:
+    return app_version_info()
 
 
 @app.get("/api/experiments")

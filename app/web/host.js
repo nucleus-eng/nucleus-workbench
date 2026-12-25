@@ -3382,6 +3382,29 @@ async function main() {
     },
   ];
 
+  // The version and what is bundled, so a report of a problem can say which
+  // build it came from.
+  async function renderAbout() {
+    const box = document.getElementById("settings-about");
+    try {
+      const info = await api("/api/version");
+      const build = info.build || {};
+      const lines = [`Nucleus Bench ${info.version}`];
+      const where = [];
+      if (build.commit) where.push(`build ${build.commit}${build.dirty ? " (with local changes)" : ""}`);
+      if (build.built_at) where.push(build.built_at);
+      if (where.length) lines.push(where.join(" · "));
+      if (info.cdk_installed) lines.push(`nucleus-cdk ${info.cdk_installed}`);
+      for (const c of info.components || []) {
+        if (c.commit) lines.push(`${c.name}: ${c.commit.slice(0, 8)}`);
+      }
+      box.textContent = lines.join("\n");
+      box.style.whiteSpace = "pre-line";
+    } catch (err) {
+      box.textContent = "Could not read the version.";
+    }
+  }
+
   function openSettings() {
     settingsOverlay.classList.add("open");
     settingsThemeSelect.value = document.documentElement.getAttribute("data-theme") || "default";
@@ -3389,6 +3412,7 @@ async function main() {
     settingsStatus.textContent = "";
     settingsStatus.className = "";
     refreshCredentialStatus();
+    renderAbout();
     settingsGithubTokenInput.value = "";
     settingsGithubStatusMsg.textContent = "";
     settingsGithubStatusMsg.className = "";
